@@ -252,10 +252,13 @@ def cmd_probe(a):
         return
 
     print("\n3. Are returned logprobs pre- or post-bias?")
-    r = call(a, {a.id_a: 3})
+    # A post-bias report would shift the gap by about +20; cluster jitter is far smaller.
+    r = call(a, {a.id_a: 20})
     if r["diff"] is not None:
-        pre = r["diff"] in base_set
-        print(f"  bias +3 on A: diff {r['diff']} -> {'PRE-bias (diff unchanged)' if pre else 'POST-bias (diff moved)'}")
+        ref = sorted(base_set)[len(base_set) // 2]
+        pre = abs(float(r["diff"] - ref)) < 10
+        print(f"  bias +20 on A: diff {r['diff']} vs baseline {ref} -> "
+              f"{'PRE-bias (diff not shifted)' if pre else 'POST-bias (diff shifted)'}")
     else:
         pre = True
         print("  diff unavailable; assuming pre-bias")
@@ -275,7 +278,9 @@ def cmd_probe(a):
         hits += m
         tot += 1
         print(f"  {b:>10} {str(r['diff']):>20} {eff:>10.4f} {pred!r:>9} {r['out']!r:>5}  {'yes' if m else 'NO'}")
-    print(f"  {hits}/{tot} match. All matching, including fractional values, means fractional bias works.")
+    print(f"  {hits}/{tot} match. All matching means fractional bias works.")
+    print("  If mismatches fit the bias truncated toward zero (or rounded) to an integer,")
+    print("  only whole-number bias is applied. eff gap = 0 is a tie; note which token wins it.")
 
 
 def db_open(path):
@@ -476,7 +481,7 @@ def main(argv=None):
     pr.add_argument("--repeats", type=int, default=5)
     pr.add_argument("--id-a", type=int, help="token ID of --tok-a")
     pr.add_argument("--id-b", type=int, help="token ID of --tok-b")
-    pr.add_argument("--bias-steps", type=float, nargs="+", default=[0.5, -0.5, -0.875, -1.125, -1.375, -2])
+    pr.add_argument("--bias-steps", type=float, nargs="+", default=[-0.9, -1.1, -1.5, -1.9, -2.1, -2.5])
 
     c = sub.add_parser("collect", help="repeat one fixed request, store results in SQLite")
     common(c)
