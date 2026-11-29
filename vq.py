@@ -356,8 +356,13 @@ def mcv_min_entropy(counts, n):
 
 def cmd_analyse(a):
     con = db_open(a.db)
-    q = "SELECT * FROM calls" + (" WHERE run=?" if a.run else "") + " ORDER BY ts"
-    cur = con.execute(q, (a.run,) if a.run else ())
+    where, params = [], []
+    if a.run:
+        where.append("run=?"); params.append(a.run)
+    if a.fingerprint:
+        where.append("fingerprint=?"); params.append(a.fingerprint)
+    q = "SELECT * FROM calls" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY ts"
+    cur = con.execute(q, params)
     cols = [c[0] for c in cur.description]
     rows = [dict(zip(cols, r)) for r in cur]
     if not rows:
@@ -400,6 +405,25 @@ def cmd_analyse(a):
         for v, c in cl:
             print(f"  {str(v):>16} {c:>8} {c / len(diffs):>7.4f}")
         cc = Counter(diffs)
+        levels = sorted(cc)
+        sym = [levels.index(d) for d in diffs]  # cluster index in time order
+        if len(set(sym)) > 1:
+            m = sum(sym) / len(sym)
+            var = sum((x - m) ** 2 for x in sym)
+            ac = [sum((sym[i] - m) * (sym[i + k] - m) for i in range(len(sym) - k)) / var for k in (1, 2, 5, 10)]
+            print("  cluster-index autocorrelation lag 1/2/5/10: " + "  ".join(f"{x:+.3f}" for x in ac)
+                  + f"  (about +-{2 / math.sqrt(len(sym)):.3f} is noise)")
+            # does the previous cluster predict the next one?
+            trans = Counter(zip(sym, sym[1:]))
+            hits = sum(max(c for (p0, _), c in trans.items() if p0 == p) for p in set(sym[:-1]))
+            pc = hits / (len(sym) - 1)
+            print(f"  predicting each cluster from the previous one: right {pc:.3f} of the time "
+                  f"(vs {max(cc.values()) / len(diffs):.3f} by always guessing the commonest)")
+        if a.export_clusters:
+            with open(a.export_clusters, "wb") as f:
+                f.write(bytes(sym))
+            print(f"  wrote {len(sym)} cluster symbols to {a.export_clusters}. "
+                  f"NIST: ea_non_iid -v {a.export_clusters} {max(1, (len(levels) - 1).bit_length())}")
         _, hc = mcv_min_entropy(list(cc.values()), len(diffs))
         if hc is not None:
             print(f"  cluster-index MCV min-entropy (99% bound): {hc:.4f} bits/call  [IID assumption]")
@@ -501,6 +525,8 @@ def main(argv=None):
     an.add_argument("--top", type=int, default=15)
     an.add_argument("--errors", action="store_true")
     an.add_argument("--export", metavar="FILE", help="write 0/1 bytes for NIST SP 800-90B tool")
+    an.add_argument("--fingerprint", help="only rows served by this system_fingerprint")
+    an.add_argument("--export-clusters", metavar="FILE", help="write cluster index per call (one byte each)")
 
     a = p.parse_args(argv)
     if a.cmd in ("probe", "collect") and not os.environ.get("OPENROUTER_API_KEY"):
