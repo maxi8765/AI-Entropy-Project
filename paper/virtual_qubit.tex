@@ -17,13 +17,13 @@ Large Language Model Inference as a Measurable Entropy Source}
 \author{Ian Andrew Maxwell\\
 \small Eigensystems Pty Ltd, Brisbane, Australia\\
 \small ORCID 0000-0001-5058-6802}
-\date{Draft, 29 November 2026}
+\date{29 November 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Hosted large language model (LLM) APIs return different results for identical requests even when sampling is greedy (temperature zero). The leading explanation is that the server groups each request with other users' requests, and that the numerical kernels used for inference produce slightly different results for different batch shapes. We ask whether this variation can be measured as a source of entropy. We sent a fixed binary-choice prompt to \texttt{gpt-4o-mini} through OpenRouter, pinned to OpenAI as the sole provider, and recorded the signed log-probability difference between the tokens ``1'' and ``0'' on every call. In 2{,}000 calls the difference took only four values, 0.50, 0.75, 1.00 and 1.25, spaced exactly 0.25 apart, which is consistent with a small set of discrete numerical execution paths. The returned \texttt{system\_fingerprint} identified up to 20 server configurations, which fell into two families with different sets of reachable values. A naive most-common-value (MCV) estimate gives 0.81 to 1.12 bits of min-entropy per call, but most of this is explained by which server configuration answered, which the API discloses. Conditioned on the fingerprint, the estimate falls to about 0.40 to 0.44 bits per call at a 99\% confidence bound. Within the most frequently used configuration, successive outcomes showed no usable serial dependence and no dependence on latency, giving 0.49 bits per call at the 99\% bound. We also find that the API applies logit bias only in whole-number steps, which prevents the bias from being used to centre a binary decision between clusters 0.25 apart. We describe the measurement method, the open-source harness, the limits of what output testing can establish, and the experiments needed to identify the physical and computational origin of the effect. \pending{update with 3{,}000-call run and NIST SP 800-90B results.}
+Hosted large language model (LLM) APIs return different results for identical requests even when sampling is greedy (temperature zero). The leading explanation is that the server groups each request with other users' requests, and that the numerical kernels used for inference produce slightly different results for different batch shapes. We ask whether this variation can be measured as a source of entropy. We sent a fixed binary-choice prompt to \texttt{gpt-4o-mini} through OpenRouter, pinned to OpenAI as the sole provider, and recorded the signed log-probability difference between the tokens ``1'' and ``0'' on every call. In 5{,}000 calls the difference took only four values, 0.50, 0.75, 1.00 and 1.25, spaced exactly 0.25 apart, which is consistent with a small set of discrete numerical execution paths. The returned \texttt{system\_fingerprint} identified up to 20 server configurations, which fell into two families with different sets of reachable values. A naive most-common-value (MCV) estimate gives 0.80 to 1.12 bits of min-entropy per call, but most of this is explained by which server configuration answered, which the API discloses. Conditioned on the fingerprint, the estimate falls to about 0.40 to 0.44 bits per call at a 99\% confidence bound. Within the most frequently used configuration, 1{,}988 successive outcomes showed no usable serial dependence and no dependence on latency. The NIST SP 800-90B non-IID assessment of that sequence gave 0.47 bits per call, slightly above the 0.45 to 0.47 bits it gave for independent reference data with the same distribution, so its predictors found no structure beyond the uneven distribution itself. We also find that the API applies logit bias only in whole-number steps, which prevents the bias from being used to centre a binary decision between clusters 0.25 apart. We describe the measurement method, the open-source harness, the limits of what output testing can establish, and the experiments needed to identify the physical and computational origin of the effect.
 \end{abstract}
 
 \section{Introduction}
@@ -217,7 +217,35 @@ The fields of the reply have the following meanings.
 \end{itemize}
 
 Without bias the model answered ``1'' on every one of the calls reported here, because $\Delta$ was always positive. A reply of ``0'' can be obtained by adding a logit bias of $-2$ to the token ``1'' (identifier 16), which makes the effective gap $\Delta - 2$ negative for every observed value of $\Delta$. An example of such a reply is reproduced below. Because OpenAI reports log-probabilities from the logits before the bias is applied, the reported values still favour ``1'' even though the reply is ``0''.
-\pending{example reply with answer 0, from run \texttt{zero-example}}
+The reply below is from one of three such calls, in run \texttt{zero-example}, served by the same configuration as the earlier example. Fields are shown as before.
+\begin{verbatim}
+{
+  "id": "gen-1795952264-Soz0YGZUfVKzcUUDqBfa",
+  "model": "openai/gpt-4o-mini",
+  "provider": "OpenAI",
+  "system_fingerprint": "fp_e28d05b531",
+  "choices": [{
+    "message": {"content": "0"},
+    "logprobs": {"content": [{
+      "token": "0",
+      "logprob": -1.313262939453125,
+      "top_logprobs": [
+        {"token": "1",    "logprob": -0.313262939453125},
+        {"token": "0",    "logprob": -1.313262939453125},
+        {"token": "01",   "logprob": -16.938262939453125},
+        {"token": "I",    "logprob": -17.563262939453125},
+        {"token": "I'm",  "logprob": -18.313262939453125},
+        {"token": "010",  "logprob": -19.313262939453125},
+        {"token": "2",    "logprob": -19.313262939453125},
+        {"token": "Sure", "logprob": -19.688262939453125}
+      ]
+    }]}
+  }]
+}
+\end{verbatim}
+The request was identical to the one shown earlier except for the added field \texttt{"logit\_bias": \{"16": -2\}}. Every log-probability is identical to the earlier unbiased example, and ``1'' is still listed as the most likely token, yet the reply is ``0''. The bias acts after the log-probabilities are computed: the effective gap is $1.00 - 2 = -1.00$, so ``0'' has the higher biased score and is emitted. The reported \texttt{logprob} of the chosen token, $-1.3133$, is its unbiased value.
+
+In a second call of the same run, $\Delta$ was again 1.00, but the lower-ranked tokens sat at different values, for example ``01'' at $-17.688$ rather than $-16.938$. The logits of tokens far down the list therefore vary from call to call independently of $\Delta$. This study analyses only $\Delta$.
 
 \subsection{Recorded quantities}
 
@@ -239,13 +267,14 @@ Three runs used the identical request.
 \begin{itemize}
 \item \texttt{g4m-seq1}: 1{,}000 calls, one at a time.
 \item \texttt{g4m-conc10}: 1{,}000 calls in waves of ten simultaneous requests.
-\item \texttt{g4m-seq2}: 3{,}000 calls, one at a time. \pending{results}
+\item \texttt{g4m-seq2}: 3{,}000 calls, one at a time.
+\item \texttt{zero-example}: 3 calls with a logit bias of $-2$ on ``1'', to obtain example replies of ``0''.
 \end{itemize}
 All runs took place on 29 November 2026 from Brisbane, Australia.
 
 \subsection{Analysis}
 
-For each run, and for subsets defined by fingerprint, the analysis reports the distinct values of $\Delta$ and their frequencies; the unconditional MCV estimate over the cluster index; the conditional estimate given the fingerprint; the autocorrelation of the cluster index at lags 1, 2, 5 and 10; the accuracy of predicting each cluster from the previous one, compared with always guessing the commonest cluster; and the correlation between latency and $\Delta$. Cluster sequences from a single configuration were assessed with the NIST SP 800-90B non-IID estimators \cite{nist80090b}. As a reference, the same estimators were applied to 2{,}000 independent pseudorandom symbols drawn with the cluster frequencies observed on the busiest configuration; they returned 0.50 bits per symbol, which is the ceiling a truly independent source with that distribution would reach at that sample size.
+For each run, and for subsets defined by fingerprint, the analysis reports the distinct values of $\Delta$ and their frequencies; the unconditional MCV estimate over the cluster index; the conditional estimate given the fingerprint; the autocorrelation of the cluster index at lags 1, 2, 5 and 10; the accuracy of predicting each cluster from the previous one, compared with always guessing the commonest cluster; and the correlation between latency and $\Delta$. Cluster sequences from a single configuration were assessed with the NIST SP 800-90B non-IID estimators \cite{nist80090b}. As a reference, the same estimators were applied to three sets of 1{,}988 independent pseudorandom symbols drawn with the cluster frequencies observed on the busiest configuration. A truly independent source with that distribution would be expected to score within the range these reference sets produce.
 
 The harness is open source \cite{vqrepo}. It uses only the Python standard library, and its test suite runs against a local mock of the API that simulates discrete clusters and pre-bias reporting.
 
@@ -265,24 +294,25 @@ All four probe properties were resolved.
 
 \subsection{The gap is discrete}
 
-Table~\ref{tab:clusters} shows the distribution of $\Delta$ in the two completed runs. Across 2{,}000 calls $\Delta$ took exactly four values, separated by exactly 0.25, with no intermediate values. The output token was ``1'' on every call, because every value of $\Delta$ was positive. In every call the output agreed with the sign of $\Delta$, confirming that the API decoded greedily.
+Table~\ref{tab:clusters} shows the distribution of $\Delta$ in the two completed runs. Across 5{,}000 calls $\Delta$ took exactly four values, separated by exactly 0.25, with no intermediate values. The output token was ``1'' on every call, because every value of $\Delta$ was positive. In every call the output agreed with the sign of $\Delta$, confirming that the API decoded greedily.
 
 \begin{table}[h]
 \centering
 \caption{Distribution of the signed gap $\Delta = \ell_{\texttt{1}} - \ell_{\texttt{0}}$.}
 \label{tab:clusters}
-\begin{tabular}{lrrrr}
+\small
+\begin{tabular}{lrrrrrr}
 \toprule
-$\Delta$ & \multicolumn{2}{c}{Sequential (\texttt{seq1})} & \multicolumn{2}{c}{Concurrent (\texttt{conc10})}\\
-\cmidrule(lr){2-3}\cmidrule(lr){4-5}
- & count & fraction & count & fraction\\
+$\Delta$ & \multicolumn{2}{c}{\texttt{seq1}} & \multicolumn{2}{c}{\texttt{conc10}} & \multicolumn{2}{c}{\texttt{seq2}}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+ & count & fraction & count & fraction & count & fraction\\
 \midrule
-0.50 & 22 & 0.022 & 24 & 0.024\\
-0.75 & 339 & 0.339 & 420 & 0.420\\
-1.00 & 529 & 0.529 & 409 & 0.409\\
-1.25 & 110 & 0.110 & 147 & 0.147\\
+0.50 & 22 & 0.022 & 24 & 0.024 & 71 & 0.024\\
+0.75 & 339 & 0.339 & 420 & 0.420 & 960 & 0.320\\
+1.00 & 529 & 0.529 & 409 & 0.409 & 1{,}653 & 0.551\\
+1.25 & 110 & 0.110 & 147 & 0.147 & 316 & 0.105\\
 \midrule
-Total & 1{,}000 & & 1{,}000 & \\
+Total & 1{,}000 & & 1{,}000 & & 3{,}000 & \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -290,20 +320,19 @@ Total & 1{,}000 & & 1{,}000 & \\
 \subsection{Numerical resolution of the reported values}
 \label{sec:resolution-results}
 
-Across all 3{,}985 calls collected so far, comprising 79{,}700 reported log-probabilities, three regularities hold without exception.
+Across all 5{,}003 calls, comprising 100{,}060 reported log-probabilities, three regularities hold without exception.
 \begin{enumerate}
 \item Every reported log-probability is exactly representable in float32.
-\item Every difference between the log-probability of ``1'' and that of any other returned token, 75{,}715 differences in all, is an exact multiple of 0.125.
+\item Every difference between the log-probability of ``1'' and that of any other returned token, 95{,}057 differences in all, is an exact multiple of 0.125.
 \item Every difference smaller than 16.625 is an exact multiple of 0.25. Differences that require the finer step of 0.125 occur only for tokens at least 16.625 below ``1''. The deepest returned token was 22.125 below ``1''.
 \end{enumerate}
 The log-probabilities themselves are not round numbers; for example $-0.313262939453125$. Their differences are. This is expected if the logits are quantised and the log-softmax then subtracts the same float32 normalising term from each of them (Eq.~\eqref{eq:lse}): the common term cancels in every difference, leaving the quantised logit differences exposed.
-\pending{confirm on full \texttt{seq2} run}
 
 \subsection{Server configurations form two families}
 
-The sequential run was served by five distinct fingerprints and the concurrent run by twenty. Every configuration that served more than 30 calls produced at least three distinct values of $\Delta$, so the variation is not simply a matter of which configuration answered.
+The first sequential run was served by five distinct fingerprints, the concurrent run by twenty and the second sequential run by six. Every configuration that served more than 30 calls produced at least three distinct values of $\Delta$, so the variation is not simply a matter of which configuration answered.
 
-The configurations nevertheless divide cleanly into two families (Table~\ref{tab:families}). Family A configurations produced $\Delta = 1.00$ as their most common value and only rarely 0.50. Family B configurations never produced $\Delta = 1.00$ in 609 calls across 13 fingerprints; they produced mainly 0.75, with 1.25 and 0.50 less often. The two families share the values 0.75, 1.25 and 0.50 but differ in whether 1.00 is reachable.
+The configurations nevertheless divide cleanly into two families (Table~\ref{tab:families}). Family A configurations produced $\Delta = 1.00$ as their most common value and only rarely 0.50. Family B configurations never produced $\Delta = 1.00$ in 1{,}215 calls across 13 fingerprints; they produced mainly 0.75, with 1.25 and 0.50 less often. The two families share the values 0.75, 1.25 and 0.50 but differ in whether 1.00 is reachable.
 
 \begin{table}[h]
 \centering
@@ -317,11 +346,13 @@ Run & Family & 0.50 & 0.75 & 1.00 & 1.25 & $n$\\
 \texttt{seq1} & B (2) & 12 & 168 & 0 & 24 & 204\\
 \texttt{conc10} & A (7) & 6 & 111 & 409 & 69 & 595\\
 \texttt{conc10} & B (13) & 18 & 309 & 0 & 78 & 405\\
+\texttt{seq2} & A (3) & 40 & 458 & 1{,}653 & 243 & 2{,}394\\
+\texttt{seq2} & B (3) & 31 & 502 & 0 & 73 & 606\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Concurrency changed the share of calls reaching each family, from 20\% Family B in the sequential run to 41\% in the concurrent run. This shift accounts for the change in overall occupancy between the two columns of Table~\ref{tab:clusters}.
+Concurrency changed the share of calls reaching each family, from 20\% Family B in both sequential runs to 41\% in the concurrent run. This shift accounts for the change in overall occupancy between the two columns of Table~\ref{tab:clusters}.
 
 \subsection{Entropy estimates}
 
@@ -342,16 +373,24 @@ Run & Estimate & Point & 99\% bound\\
 \texttt{conc10} & unconditional & 1.25 & 1.12\\
 \texttt{conc10} & given fingerprint & 0.47 & 0.40\\
 \texttt{conc10} & given family & 0.48 & 0.41\\
+\texttt{seq2} & unconditional & 0.86 & 0.80\\
+\texttt{seq2} & given fingerprint & 0.48 & 0.43\\
+\texttt{seq2} & given family & 0.48 & 0.44\\
 \texttt{seq1}, \texttt{fp\_e28d05b531} & unconditional & 0.59 & 0.49\\
-\texttt{seq2}, \texttt{fp\_e28d05b531} & unconditional & \pending{} & \pending{}\\
-\texttt{seq2}, \texttt{fp\_e28d05b531} & SP 800-90B non-IID & \multicolumn{2}{c}{\pending{}}\\
+\texttt{seq2}, \texttt{fp\_e28d05b531} & unconditional & 0.54 & 0.49\\
+\texttt{seq2}, \texttt{fp\_e28d05b531} & SP 800-90B non-IID & \multicolumn{2}{c}{0.47}\\
+Reference, independent, same distribution & SP 800-90B non-IID & \multicolumn{2}{c}{0.45 to 0.47}\\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \subsection{Behaviour within a single configuration}
 
-The busiest configuration, \texttt{fp\_e28d05b531}, served 684 of the 1{,}000 sequential calls. Its cluster occupancy was 66.4\% at 1.00, 20.8\% at 0.75, 11.6\% at 1.25 and 1.3\% at 0.50. The autocorrelation of the cluster index was $-0.046$, $+0.015$, $-0.083$ and $-0.046$ at lags 1, 2, 5 and 10, against an approximate noise band of $\pm 0.076$. One of four lags falls marginally outside the band, which is in line with chance at this sample size. Predicting each cluster from the previous one was correct 66.3\% of the time, against 66.4\% for always guessing the commonest value. Within this configuration, latency was uncorrelated with $\Delta$ ($r = -0.04$). \pending{repeat with \texttt{seq2} subset}
+The busiest configuration, \texttt{fp\_e28d05b531}, served 684 of the 1{,}000 sequential calls. Its cluster occupancy was 66.4\% at 1.00, 20.8\% at 0.75, 11.6\% at 1.25 and 1.3\% at 0.50. The autocorrelation of the cluster index was $-0.046$, $+0.015$, $-0.083$ and $-0.046$ at lags 1, 2, 5 and 10, against an approximate noise band of $\pm 0.076$. One of four lags falls marginally outside the band, which is in line with chance at this sample size. Predicting each cluster from the previous one was correct 66.3\% of the time, against 66.4\% for always guessing the commonest value. Within this configuration, latency was uncorrelated with $\Delta$ ($r = -0.04$).
+
+The second sequential run repeated the test with a larger sample. The same configuration served 1{,}988 of its 3{,}000 calls, with occupancy 68.7\% at 1.00, 19.6\% at 0.75, 10.1\% at 1.25 and 1.7\% at 0.50. The autocorrelation of the cluster index was $+0.009$, $-0.019$, $-0.017$ and $+0.038$ at lags 1, 2, 5 and 10, all inside the noise band of $\pm 0.045$. The marginal value at lag 5 in the first run did not recur. Predicting each cluster from the previous one was correct 68.7\% of the time, identical to always guessing the commonest value, and latency was again uncorrelated with $\Delta$ ($r = -0.03$).
+
+The 1{,}988-symbol sequence was assessed with the NIST SP 800-90B non-IID estimators, which apply ten estimators, including several that try to predict each symbol from those before it, and report the lowest result. The assessment gave 0.471 bits per symbol, set by the $t$-tuple estimator. The three independent reference sequences with the same distribution and length gave 0.449, 0.446 and 0.470 bits per symbol. The real sequence therefore scored at or above the reference range: the estimators found no structure in it beyond what is expected from its uneven distribution alone.
 
 \subsection{Timing}
 
@@ -409,7 +448,7 @@ The raw cluster sequence is biased and would need a seeded randomness extractor,
 \item \emph{Provider visibility.} The provider can in principle observe or reconstruct batch composition, so output testing cannot establish unpredictability against the provider. All estimates here are against an external observer who sees the response and its metadata.
 \item \emph{Undisclosed mechanisms.} The API does not expose its computational state. The data cannot rule out undisclosed sampling or other mechanisms, although the exact agreement between the output token and the sign of $\Delta$ in every call argues against hidden sampling at the decision step.
 \item \emph{Stability.} The source depends on the provider's serving stack. Deploying batch-invariant kernels \cite{he2025,gond2026,chu2026}, changing number formats or retiring the model would remove or change it without notice. A fall in measured variability would show that the observable source had changed, but would not identify the cause.
-\item \emph{Sample size and time span.} The completed runs total 2{,}000 calls collected over about one hour on one day. Diurnal and longer-term variation in traffic have not been tested.
+\item \emph{Sample size and time span.} The completed runs total 5{,}000 calls collected over about two and a half hours on one day. Diurnal and longer-term variation in traffic have not been tested.
 \item \emph{Single model and provider.} Whether the lattice and family structure generalise beyond \texttt{gpt-4o-mini} on OpenAI is untested.
 \end{itemize}
 
@@ -424,7 +463,7 @@ The raw cluster sequence is biased and would need a seeded randomness extractor,
 
 \section{Conclusion}
 
-Temperature-zero inference on a commercial LLM API produces a discrete, measurable fluctuation in the logit gap between two fixed tokens. In the data collected so far it takes four values on a 0.25 lattice. About half of the naive entropy is explained by disclosed server identity. The remainder, about 0.4 to 0.5 bits per call at a 99\% confidence bound, persists within a single server configuration and shows no dependence on the previous outcome or on latency. This meets the proof-of-concept criterion of a fixed prompt with a statistically defensible positive estimate of conditional min-entropy, subject to the limitations above. \pending{final statement after NIST assessment.}
+Temperature-zero inference on a commercial LLM API produces a discrete, measurable fluctuation in the logit gap between two fixed tokens. In 5{,}000 calls it took four values on a 0.25 lattice. About half of the naive entropy is explained by disclosed server identity. The remainder, about 0.4 to 0.5 bits per call at a 99\% confidence bound, persists within a single server configuration and shows no dependence on the previous outcome or on latency. On the busiest configuration the NIST SP 800-90B non-IID assessment gave 0.47 bits per call, matching independent reference data with the same distribution. This meets the proof-of-concept criterion of a fixed prompt with a statistically defensible positive estimate of conditional min-entropy, subject to the limitations above: the estimate holds against an observer who sees the response and its metadata, not against the provider, and it rests on one model, one provider and one day of data.
 
 \section*{Code and data availability}
 The measurement harness, analysis code and this manuscript are available at \url{https://github.com/maxi8765/virtual-qubit}.
