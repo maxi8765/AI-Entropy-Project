@@ -2,3 +2,8 @@
 *.bin
 __pycache__/
 .env
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.out

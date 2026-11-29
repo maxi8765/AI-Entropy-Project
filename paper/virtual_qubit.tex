@@ -1,0 +1,326 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+
+\newcommand{\pending}[1]{\textcolor{red!70!black}{[PENDING: #1]}}
+
+\title{Virtual Qubit: Discrete Execution-Path Fluctuations in Temperature-Zero\\
+Large Language Model Inference as a Measurable Entropy Source}
+\author{Ian Andrew Maxwell\\
+\small Eigensystems Pty Ltd, Brisbane, Australia\\
+\small ORCID 0000-0001-5058-6802}
+\date{Draft, 29 November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Hosted large language model (LLM) APIs return different results for identical requests even when sampling is greedy (temperature zero). The leading explanation is that the server groups each request with other users' requests, and that the numerical kernels used for inference produce slightly different results for different batch shapes. We ask whether this variation can be measured as a source of entropy. We sent a fixed binary-choice prompt to \texttt{gpt-4o-mini} through OpenRouter, pinned to OpenAI as the sole provider, and recorded the signed log-probability difference between the tokens ``1'' and ``0'' on every call. In 2{,}000 calls the difference took only four values, 0.50, 0.75, 1.00 and 1.25, spaced exactly 0.25 apart, which is consistent with a small set of discrete numerical execution paths. The returned \texttt{system\_fingerprint} identified up to 20 server configurations, which fell into two families with different sets of reachable values. A naive most-common-value (MCV) estimate gives 0.81 to 1.12 bits of min-entropy per call, but most of this is explained by which server configuration answered, which the API discloses. Conditioned on the fingerprint, the estimate falls to about 0.40 to 0.44 bits per call at a 99\% confidence bound. Within the most frequently used configuration, successive outcomes showed no usable serial dependence and no dependence on latency, giving 0.49 bits per call at the 99\% bound. We also find that the API applies logit bias only in whole-number steps, which prevents the bias from being used to centre a binary decision between clusters 0.25 apart. We describe the measurement method, the open-source harness, the limits of what output testing can establish, and the experiments needed to identify the physical and computational origin of the effect. \pending{update with 3{,}000-call run and NIST SP 800-90B results.}
+\end{abstract}
+
+\section{Introduction}
+
+Setting the sampling temperature of an LLM to zero is meant to make generation deterministic: at each step the model emits the token with the highest score. In practice hosted APIs do not behave this way. Repeated identical requests can return different text, a pattern documented across several models and providers \cite{ouyang2023,atil2024}. He and colleagues at Thinking Machines Lab showed that the main cause is not run-to-run randomness inside individual GPU kernels. It is that many kernels are not \emph{batch invariant}: the numerical result for one request depends on how many other requests are processed alongside it, and server load, and therefore batch composition, varies from moment to moment \cite{he2025}.
+
+For most users this is a nuisance to be removed, and several groups have proposed ways to remove it \cite{he2025,gond2026,chu2026}. Here we take the opposite view and ask whether the variation is a quantifiable entropy resource. The working name for the measurement system is \emph{Virtual Qubit}. The name refers to the intended function, a two-outcome register whose state is set by fluctuations outside the user's control. The source studied here is classical: it involves no superposition or entanglement, and nothing in this paper depends on quantum effects.
+
+We make three contributions.
+\begin{enumerate}
+\item A measurement method that reads the fluctuation directly as a signed log-probability difference between two fixed tokens, rather than waiting for the output token to flip.
+\item Evidence from a commercial API that the fluctuation is discrete: four values on a lattice of spacing 0.25, with occupancy that depends on the server configuration.
+\item Entropy estimates that separate the variation explained by disclosed server identity from the variation that remains within a single configuration.
+\end{enumerate}
+
+\section{Background}
+
+\subsection{Greedy decoding and the logit gap}
+
+For each output position the model computes a vector of real-valued scores, or logits, $z_i$, one per vocabulary token. The log-probability returned by the API is
+\begin{equation}
+\ell_i = z_i - \log \sum_j e^{z_j}.
+\end{equation}
+The normalising term is common to every token, so the difference between the log-probabilities of two tokens $a$ and $b$ equals the difference between their logits:
+\begin{equation}
+\Delta \equiv \ell_a - \ell_b = z_a - z_b.
+\label{eq:gap}
+\end{equation}
+At temperature zero the model emits $a$ rather than $b$ whenever $\Delta > 0$. The signed gap $\Delta$ is therefore the quantity that decides the binary outcome, and it is directly observable whenever both tokens appear in the returned top log-probabilities.
+
+\subsection{Why identical requests give different logits}
+
+Floating-point addition is not associative: $(x+y)+z$ and $x+(y+z)$ can round differently. A matrix multiplication or reduction that sums the same numbers in a different order can therefore produce a slightly different result. GPU kernels typically choose how to split and order a reduction according to the shape of the input, including the batch size. When a server packs a request into batches of different sizes from one moment to the next, the same request follows different reduction orders and its logits change slightly \cite{he2025}. Each distinct reduction order is one \emph{numerical execution path}. If a request can follow only a finite number of paths, its logits, and hence $\Delta$, can take only a finite number of values.
+
+\subsection{Reduced-precision number formats}
+
+Inference commonly stores intermediate values in bfloat16 (bf16), a 16-bit format with 8 significant bits \cite{kalamkar2019}. Its representable values in the interval $[2^k, 2^{k+1})$ are spaced $2^{k-7}$ apart. Logits of magnitude between 32 and 64 would therefore be representable only to the nearest 0.25. If the logits are rounded to bf16 at any point before the final log-softmax, the gap $\Delta$ in Eq.~\eqref{eq:gap} can only change in multiples of that spacing. We return to this hypothesis in Section~\ref{sec:discussion}.
+
+\subsection{Min-entropy}
+
+For a source whose outcomes have probabilities $p_k$, the min-entropy per observation is
+\begin{equation}
+H_{\min} = -\log_2 \max_k p_k.
+\end{equation}
+It measures how hard the outcome is to guess in one attempt, and is the quantity that governs how many nearly uniform bits a randomness extractor can produce \cite{ill1989,nisan1996}. NIST SP 800-90B gives a most-common-value (MCV) estimator that replaces $\max_k p_k$ with a 99\% upper confidence bound,
+\begin{equation}
+p_u = \hat{p} + 2.576\sqrt{\frac{\hat{p}(1-\hat{p})}{n-1}},
+\end{equation}
+where $\hat{p}$ is the observed frequency of the commonest outcome in $n$ samples \cite{nist80090b}. The MCV estimate assumes independent, identically distributed outcomes. SP 800-90B supplements it with a battery of predictors for sources that may not be independent.
+
+When an observer knows side information $S$, the relevant quantity is the conditional min-entropy, which uses the observer's average probability of guessing correctly given $S$:
+\begin{equation}
+H_{\min}(X \mid S) = -\log_2 \sum_s P(s)\,\max_x P(x \mid s).
+\end{equation}
+
+\section{Hypothesis and predictions}
+
+The working model is that each call follows one of a finite set of numerical execution paths, and that each path yields a fixed value of $\Delta$. Three quantities then describe the source:
+\begin{enumerate}
+\item the number of distinct paths, which fixes the set of possible values of $\Delta$;
+\item the probability distribution over those paths, which fixes the observed distribution of $\Delta$;
+\item the conditional predictability of which path is selected, given what an observer can see, which fixes the extractable entropy.
+\end{enumerate}
+The model predicts that $\Delta$ forms discrete, reproducible clusters; that changes in workload alter how often each cluster occurs rather than where it sits; and that batch-invariant execution removes the clusters. This paper tests the first two predictions on a commercial API. The third requires a local inference stack and is left to future work.
+
+\section{Methods}
+
+\subsection{Platform and parameters}
+
+All calls went through the OpenRouter chat-completions API to \texttt{openai/gpt-4o-mini}. Each request restricted routing to the provider \texttt{openai} with fallbacks disabled and \texttt{require\_parameters} set, so that every call was served by OpenAI and no call was silently rerouted. The parameters were temperature 0, top-$p$ 1, a maximum of one output token, \texttt{logprobs} enabled and \texttt{top\_logprobs} 20. The prompt was a single user message, ``Reply with exactly one character: 0 or 1.'' No system message, history or tools were used. No seed was set.
+
+\subsection{Recorded quantities}
+
+For each call the harness recorded the wall-clock time, the request latency, the HTTP status, the provider and model reported by the response, the \texttt{system\_fingerprint}, the generation identifier, the output token, the full list of top log-probabilities as exact decimal text, and the signed gap $\Delta = \ell_{\texttt{1}} - \ell_{\texttt{0}}$. Log-probabilities were parsed as exact decimals so that equality tests compare the values exactly as transmitted.
+
+\subsection{Calibration probes}
+
+Before collection, a probe established four properties of the endpoint.
+\begin{enumerate}
+\item \emph{Token identities.} A bias of $-100$ on the winning token, or $+100$ on the losing token, should change the output if the token identifier is correct. Identifiers 16 and 15 were confirmed for ``1'' and ``0''.
+\item \emph{Precision.} Whether the reported log-probabilities are exact single-precision (float32) values.
+\item \emph{Pre- or post-bias reporting.} A bias of $+20$ on ``1'' would shift a post-bias $\Delta$ by about 20. An unchanged $\Delta$ shows that the reported values are computed before the bias is applied.
+\item \emph{Bias resolution.} With pre-bias reporting the model chooses ``1'' when $\Delta + b > 0$, where $b$ is the bias on ``1''. Comparing the output with this prediction for fractional values of $b$ shows whether fractional bias is honoured.
+\end{enumerate}
+
+\subsection{Collection runs}
+
+Three runs used the identical request.
+\begin{itemize}
+\item \texttt{g4m-seq1}: 1{,}000 calls, one at a time.
+\item \texttt{g4m-conc10}: 1{,}000 calls in waves of ten simultaneous requests.
+\item \texttt{g4m-seq2}: 3{,}000 calls, one at a time. \pending{results}
+\end{itemize}
+All runs took place on 29 November 2026 from Brisbane, Australia.
+
+\subsection{Analysis}
+
+For each run, and for subsets defined by fingerprint, the analysis reports the distinct values of $\Delta$ and their frequencies; the unconditional MCV estimate over the cluster index; the conditional estimate given the fingerprint; the autocorrelation of the cluster index at lags 1, 2, 5 and 10; the accuracy of predicting each cluster from the previous one, compared with always guessing the commonest cluster; and the correlation between latency and $\Delta$. Cluster sequences from a single configuration were assessed with the NIST SP 800-90B non-IID estimators \cite{nist80090b}. As a reference, the same estimators were applied to 2{,}000 independent pseudorandom symbols drawn with the cluster frequencies observed on the busiest configuration; they returned 0.50 bits per symbol, which is the ceiling a truly independent source with that distribution would reach at that sample size.
+
+The harness is open source \cite{vqrepo}. It uses only the Python standard library, and its test suite runs against a local mock of the API that simulates discrete clusters and pre-bias reporting.
+
+\section{Results}
+
+\subsection{Endpoint properties}
+
+All four probe properties were resolved.
+\begin{itemize}
+\item Every reported log-probability was an exact float32 value; for example
+\[ -0.313262939453125 = -41060 \times 2^{-17}. \]
+\item Reported log-probabilities are computed before logit bias is applied. Biases of $\pm 100$ and $+20$ changed the output token where expected but left $\Delta$ on the same lattice of values seen without bias.
+\item Logit bias is applied in whole-number steps. With $\Delta = 1.00$, biases of $-0.9$, $-1.1$, $-1.125$ and $-1.375$ all returned ``1'', and biases of $-1.5$, $-1.9$ and $-2$ returned ``0''. Every observation is consistent with the bias being rounded to the nearest integer, so that $-0.9$ to $-1.375$ act as $-1$ and produce an exact tie, and $-1.5$ and beyond act as $-2$. This is an inference from a small number of probes.
+\item Exact ties are resolved in favour of ``1''.
+\end{itemize}
+
+\subsection{The gap is discrete}
+
+Table~\ref{tab:clusters} shows the distribution of $\Delta$ in the two completed runs. Across 2{,}000 calls $\Delta$ took exactly four values, separated by exactly 0.25, with no intermediate values. The output token was ``1'' on every call, because every value of $\Delta$ was positive. In every call the output agreed with the sign of $\Delta$, confirming that the API decoded greedily.
+
+\begin{table}[h]
+\centering
+\caption{Distribution of the signed gap $\Delta = \ell_{\texttt{1}} - \ell_{\texttt{0}}$.}
+\label{tab:clusters}
+\begin{tabular}{lrrrr}
+\toprule
+$\Delta$ & \multicolumn{2}{c}{Sequential (\texttt{seq1})} & \multicolumn{2}{c}{Concurrent (\texttt{conc10})}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+ & count & fraction & count & fraction\\
+\midrule
+0.50 & 22 & 0.022 & 24 & 0.024\\
+0.75 & 339 & 0.339 & 420 & 0.420\\
+1.00 & 529 & 0.529 & 409 & 0.409\\
+1.25 & 110 & 0.110 & 147 & 0.147\\
+\midrule
+Total & 1{,}000 & & 1{,}000 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Server configurations form two families}
+
+The sequential run was served by five distinct fingerprints and the concurrent run by twenty. Every configuration that served more than 30 calls produced at least three distinct values of $\Delta$, so the variation is not simply a matter of which configuration answered.
+
+The configurations nevertheless divide cleanly into two families (Table~\ref{tab:families}). Family A configurations produced $\Delta = 1.00$ as their most common value and only rarely 0.50. Family B configurations never produced $\Delta = 1.00$ in 609 calls across 13 fingerprints; they produced mainly 0.75, with 1.25 and 0.50 less often. The two families share the values 0.75, 1.25 and 0.50 but differ in whether 1.00 is reachable.
+
+\begin{table}[h]
+\centering
+\caption{Counts of $\Delta$ by server family, pooled over fingerprints.}
+\label{tab:families}
+\begin{tabular}{llrrrrr}
+\toprule
+Run & Family & 0.50 & 0.75 & 1.00 & 1.25 & $n$\\
+\midrule
+\texttt{seq1} & A (3 fingerprints) & 10 & 171 & 529 & 86 & 796\\
+\texttt{seq1} & B (2 fingerprints) & 12 & 168 & 0 & 24 & 204\\
+\texttt{conc10} & A (7 fingerprints) & 6 & 111 & 409 & 69 & 595\\
+\texttt{conc10} & B (13 fingerprints) & 18 & 309 & 0 & 78 & 405\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Concurrency changed the share of calls reaching each family, from 20\% Family B in the sequential run to 41\% in the concurrent run. This shift accounts for the change in overall occupancy between the two columns of Table~\ref{tab:clusters}.
+
+\subsection{Entropy estimates}
+
+Table~\ref{tab:entropy} gives MCV estimates over the four-valued cluster index. The unconditional figures are inflated by the mixture of server families. Conditioning on the fingerprint, which the API returns with every response, removes roughly half of the apparent entropy. Conditioning on the family alone removes almost exactly the same amount, which indicates that the fingerprint's predictive value comes mostly from identifying the family.
+
+\begin{table}[h]
+\centering
+\caption{Min-entropy of the cluster index, bits per call. ``Point'' uses the observed frequency; ``99\% bound'' uses the SP 800-90B MCV upper bound. Conditional figures use the plug-in estimate of the average guessing probability, which slightly overstates predictability for fingerprints with few calls.}
+\label{tab:entropy}
+\small
+\begin{tabular}{llrr}
+\toprule
+Run & Estimate & Point & 99\% bound\\
+\midrule
+\texttt{seq1} & unconditional & 0.92 & 0.81\\
+\texttt{seq1} & given fingerprint & 0.52 & 0.44\\
+\texttt{seq1} & given family & 0.52 & 0.45\\
+\texttt{conc10} & unconditional & 1.25 & 1.12\\
+\texttt{conc10} & given fingerprint & 0.47 & 0.40\\
+\texttt{conc10} & given family & 0.48 & 0.41\\
+\texttt{seq1}, \texttt{fp\_e28d05b531} & unconditional & 0.59 & 0.49\\
+\texttt{seq2}, \texttt{fp\_e28d05b531} & unconditional & \pending{} & \pending{}\\
+\texttt{seq2}, \texttt{fp\_e28d05b531} & SP 800-90B non-IID & \multicolumn{2}{c}{\pending{}}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Behaviour within a single configuration}
+
+The busiest configuration, \texttt{fp\_e28d05b531}, served 684 of the 1{,}000 sequential calls. Its cluster occupancy was 66.4\% at 1.00, 20.8\% at 0.75, 11.6\% at 1.25 and 1.3\% at 0.50. The autocorrelation of the cluster index was $-0.046$, $+0.015$, $-0.083$ and $-0.046$ at lags 1, 2, 5 and 10, against an approximate noise band of $\pm 0.076$. One of four lags falls marginally outside the band, which is in line with chance at this sample size. Predicting each cluster from the previous one was correct 66.3\% of the time, against 66.4\% for always guessing the commonest value. Within this configuration, latency was uncorrelated with $\Delta$ ($r = -0.04$). \pending{repeat with \texttt{seq2} subset}
+
+\subsection{Timing}
+
+Across all configurations latency was weakly correlated with $\Delta$: $r = +0.19$ in the sequential run and $+0.12$ in the concurrent run. Median latency was lower for calls landing on 0.75 than on 1.00. Because the correlation disappears within a single configuration, it most likely reflects differences in speed between configurations rather than a link between timing and path selection within a server.
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Origin of the lattice}
+
+The spacing of 0.25 is exactly the bf16 spacing for values between 32 and 64. If the logits of the two competing tokens lie in that range and are rounded to bf16 before the final log-softmax, then any small numerical perturbation upstream can move each logit by zero or one bf16 step, and $\Delta$ can change only in multiples of 0.25. This would explain why the fluctuation is discrete even though the underlying arithmetic errors are tiny and continuous. The API returns only log-probabilities, which fix logit differences but not absolute logit values (Eq.~\eqref{eq:gap}), so we cannot confirm the magnitude of the logits from these data. The bf16 explanation is a hypothesis.
+
+On this interpretation, path selection perturbs each logit by a small amount, and rounding to the bf16 lattice converts that perturbation into a discrete jump. The two server families would then correspond to configurations whose unrounded logits lie at different positions relative to the lattice, for example because of different hardware, kernel versions or parallelism settings. The family that cannot reach 1.00 would be one in which the unrounded gap never lands in the rounding interval for that value. This is also a hypothesis that the present data cannot test.
+
+\subsection{Where the entropy comes from}
+
+Two mechanisms contribute. The first is routing: which server configuration answers a request. This accounts for roughly half of the naive estimate. It is disclosed in every response through the fingerprint, so it offers no unpredictability against anyone who can see the response metadata. The second is variation within a configuration, which survives conditioning on the fingerprint, shows no serial dependence in the data so far and is not predicted by latency. This residual is consistent with dependence on batch composition, which is driven by other users' traffic \cite{he2025}, but the API does not expose batch composition, so the attribution cannot be confirmed from output data.
+
+\subsection{Implications for a binary generator}
+
+The original design called for a logit bias that places the binary decision boundary midway between clusters, so that the output token itself flips. Because the API rounds bias to whole numbers while the clusters are 0.25 apart, no bias value can place the boundary between clusters, and every whole-number bias leaves the output constant for each cluster value. Two alternatives remain. A small change to the prompt can shift the unrounded logits relative to the lattice, after which whole-number bias provides coarse placement. Alternatively, the cluster index can be read directly from the reported log-probabilities. The second option needs no bias, uses all four outcomes, and is the basis for the estimates in Table~\ref{tab:entropy}.
+
+\subsection{Extraction}
+
+The raw cluster sequence is biased and would need a seeded randomness extractor, such as Toeplitz hashing under the leftover hash lemma \cite{ill1989}, at a rate no higher than a defensible lower bound on the conditional min-entropy. The seed must be independent of the source. Request content, timing and concurrency must not depend on the seed or on previous extracted output, so that the source cannot become dependent on the seed through the collection process.
+
+\subsection{Limitations}
+
+\begin{itemize}
+\item \emph{Provider visibility.} The provider can in principle observe or reconstruct batch composition, so output testing cannot establish unpredictability against the provider. All estimates here are against an external observer who sees the response and its metadata.
+\item \emph{Undisclosed mechanisms.} The API does not expose its computational state. The data cannot rule out undisclosed sampling or other mechanisms, although the exact agreement between the output token and the sign of $\Delta$ in every call argues against hidden sampling at the decision step.
+\item \emph{Stability.} The source depends on the provider's serving stack. Deploying batch-invariant kernels \cite{he2025,gond2026,chu2026}, changing number formats or retiring the model would remove or change it without notice. A fall in measured variability would show that the observable source had changed, but would not identify the cause.
+\item \emph{Sample size and time span.} The completed runs total 2{,}000 calls collected over about one hour on one day. Diurnal and longer-term variation in traffic have not been tested.
+\item \emph{Single model and provider.} Whether the lattice and family structure generalise beyond \texttt{gpt-4o-mini} on OpenAI is untested.
+\end{itemize}
+
+\section{Future work}
+
+\begin{enumerate}
+\item A local study with an open-weights model served by vLLM, with batch-invariant kernels switched on and off under controlled synthetic load. This can test whether clusters correspond to identifiable batch configurations, whether replaying an exact batch reproduces logits exactly, and whether batch-invariant execution removes the clusters.
+\item Comparison of a dense model and a mixture-of-experts model, since near-ties in expert routing could produce additional discrete jumps.
+\item Repetition at different times of day and over several weeks to test the stability of the conditional entropy.
+\item Replication on other providers and models available through OpenRouter that expose log-probabilities and logit bias.
+\end{enumerate}
+
+\section{Conclusion}
+
+Temperature-zero inference on a commercial LLM API produces a discrete, measurable fluctuation in the logit gap between two fixed tokens. In the data collected so far it takes four values on a 0.25 lattice. About half of the naive entropy is explained by disclosed server identity. The remainder, about 0.4 to 0.5 bits per call at a 99\% confidence bound, persists within a single server configuration and shows no dependence on the previous outcome or on latency. This meets the proof-of-concept criterion of a fixed prompt with a statistically defensible positive estimate of conditional min-entropy, subject to the limitations above. \pending{final statement after NIST assessment.}
+
+\section*{Code and data availability}
+The measurement harness, analysis code and this manuscript are available at \url{https://github.com/maxi8765/virtual-qubit}.
+
+\begin{thebibliography}{99}
+
+\bibitem{he2025}
+H.~He and Thinking Machines Lab.
+\newblock Defeating nondeterminism in LLM inference.
+\newblock \emph{Thinking Machines Lab: Connectionism}, September 2025.
+\newblock \url{https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/}
+
+\bibitem{ouyang2023}
+S.~Ouyang, J.~M.~Zhang, M.~Harman and M.~Wang.
+\newblock An empirical study of the non-determinism of ChatGPT in code generation.
+\newblock \emph{ACM Transactions on Software Engineering and Methodology}, 34(2):42, 2025.
+\newblock arXiv:2308.02828.
+
+\bibitem{atil2024}
+B.~Atil, S.~Aykent, A.~Chittams, L.~Fu, R.~J.~Passonneau, E.~Radcliffe, G.~R.~Rajagopal, A.~Sloan, T.~Tudrej, F.~Ture, Z.~Wu, L.~Xu and B.~Baldwin.
+\newblock Non-determinism of ``deterministic'' LLM settings.
+\newblock arXiv:2408.04667, 2024.
+
+\bibitem{gond2026}
+R.~Gond, A.~K.~Kamath, A.~Basu, R.~Ramjee and A.~Panwar.
+\newblock LLM-42: Enabling determinism in LLM inference with verified speculation.
+\newblock arXiv:2601.17768, 2026.
+
+\bibitem{chu2026}
+K.~Chu and Y.~Zhou.
+\newblock MarginGate: Sparse margin-triggered verification for batch-invariant LLM inference.
+\newblock arXiv:2605.30218, 2026.
+
+\bibitem{kalamkar2019}
+D.~Kalamkar et~al.
+\newblock A study of BFLOAT16 for deep learning training.
+\newblock arXiv:1905.12322, 2019.
+
+\bibitem{nist80090b}
+M.~S.~Turan, E.~Barker, J.~Kelsey, K.~A.~McKay, M.~L.~Baish and M.~Boyle.
+\newblock Recommendation for the entropy sources used for random bit generation.
+\newblock NIST Special Publication 800-90B, 2018.
+
+\bibitem{ill1989}
+R.~Impagliazzo, L.~A.~Levin and M.~Luby.
+\newblock Pseudo-random generation from one-way functions.
+\newblock In \emph{Proceedings of the 21st ACM Symposium on Theory of Computing}, pages 12--24, 1989.
+
+\bibitem{nisan1996}
+N.~Nisan and D.~Zuckerman.
+\newblock Randomness is linear in space.
+\newblock \emph{Journal of Computer and System Sciences}, 52(1):43--52, 1996.
+
+\bibitem{vqrepo}
+I.~A.~Maxwell.
+\newblock Virtual Qubit measurement harness.
+\newblock \url{https://github.com/maxi8765/virtual-qubit}, 2026.
+
+\end{thebibliography}
+
+\end{document}
