@@ -95,6 +95,54 @@ The model predicts that $\Delta$ forms discrete, reproducible clusters; that cha
 
 All calls went through the OpenRouter chat-completions API to \texttt{openai/gpt-4o-mini}. Each request restricted routing to the provider \texttt{openai} with fallbacks disabled and \texttt{require\_parameters} set, so that every call was served by OpenAI and no call was silently rerouted. The parameters were temperature 0, top-$p$ 1, a maximum of one output token, \texttt{logprobs} enabled and \texttt{top\_logprobs} 20. The prompt was a single user message, ``Reply with exactly one character: 0 or 1.'' No system message, history or tools were used. No seed was set.
 
+The request body sent for every call was:
+\begin{verbatim}
+{
+  "model": "openai/gpt-4o-mini",
+  "messages": [
+    {"role": "user",
+     "content": "Reply with exactly one character: 0 or 1."}
+  ],
+  "temperature": 0,
+  "top_p": 1,
+  "max_tokens": 1,
+  "logprobs": true,
+  "top_logprobs": 20,
+  "provider": {"only": ["openai"],
+               "allow_fallbacks": false,
+               "require_parameters": true}
+}
+\end{verbatim}
+An example reply, from one call in run \texttt{g4m-seq1}, is reproduced below. Only the fields used in this study are shown, and only the first 8 of the 20 returned alternatives. All values are as transmitted.
+\begin{verbatim}
+{
+  "id": "gen-1795948041-E2HJyc4lMjzlDjkMad53",
+  "model": "openai/gpt-4o-mini",
+  "provider": "OpenAI",
+  "system_fingerprint": "fp_e28d05b531",
+  "choices": [{
+    "message": {"content": "1"},
+    "logprobs": {"content": [{
+      "token": "1",
+      "logprob": -0.313262939453125,
+      "top_logprobs": [
+        {"token": "1",    "logprob": -0.313262939453125},
+        {"token": "0",    "logprob": -1.313262939453125},
+        {"token": "01",   "logprob": -16.938262939453125},
+        {"token": "I",    "logprob": -17.563262939453125},
+        {"token": "I'm",  "logprob": -18.313262939453125},
+        {"token": "010",  "logprob": -19.313262939453125},
+        {"token": "2",    "logprob": -19.313262939453125},
+        {"token": "Sure", "logprob": -19.688262939453125}
+      ]
+    }]}
+  }]
+}
+\end{verbatim}
+For this call the model answered ``1'', and the signed gap defined in Eq.~\eqref{eq:gap} is
+\[ \Delta = -0.313262939453125 - (-1.313262939453125) = 1.00. \]
+The request took 1.07 seconds.
+
 \subsection{Recorded quantities}
 
 For each call the harness recorded the wall-clock time, the request latency, the HTTP status, the provider and model reported by the response, the \texttt{system\_fingerprint}, the generation identifier, the output token, the full list of top log-probabilities as exact decimal text, and the signed gap $\Delta = \ell_{\texttt{1}} - \ell_{\texttt{0}}$. Log-probabilities were parsed as exact decimals so that equality tests compare the values exactly as transmitted.
