@@ -59,6 +59,7 @@ which makes every probability positive and makes them sum to one across the whol
 \paragraph{Log-probabilities.} The API reports the natural logarithm of each probability rather than the probability itself,
 \begin{equation}
 \ell_i = \ln p_i = z_i - \ln \sum_j e^{z_j}.
+\label{eq:logprob}
 \end{equation}
 A log-probability is always zero or negative. A value near zero means the token is almost certain, and a large negative value means it is very unlikely. In the example reply in Section~\ref{sec:methods}, the token ``1'' has $\ell = -0.3133$, which corresponds to a probability of 0.731, and ``0'' has $\ell = -1.3133$, a probability of 0.269. The next alternative, ``01'', has $\ell = -16.94$, a probability of about $4 \times 10^{-8}$. Between them ``1'' and ``0'' account for more than 99.9999\% of the probability, so the model is effectively choosing between those two tokens.
 
@@ -75,7 +76,36 @@ A log-probability is always zero or negative. A value near zero means the token 
 \end{equation}
 At temperature zero the model replies $a$ rather than $b$ whenever $\Delta > 0$. In this study $a$ is ``1'' and $b$ is ``0''. The signed gap $\Delta$ is therefore the quantity that decides the binary outcome, and it is visible on every call as long as both tokens appear among the returned alternatives. The reply alone carries at most one bit of information about $\Delta$, its sign. The log-probabilities reveal its exact value, so a change in $\Delta$ can be detected even when the reply does not change. This is the central point of the method: in the data reported here the reply was ``1'' on every call, while $\Delta$ moved between four distinct values underneath it.
 
+\subsection{How the model calculates the log-probabilities}
+\label{sec:calc}
+
+OpenAI does not publish the architecture or serving code of \texttt{gpt-4o-mini}, so this subsection describes the standard pipeline used by transformer language models and by open-source inference servers. The details of OpenAI's implementation may differ.
+
+\paragraph{Step 1: text to token identifiers.} The prompt is split into tokens and each token is replaced by its identifier, an integer.
+
+\paragraph{Step 2: identifiers to vectors.} Each identifier selects a row of a learned table, the embedding matrix. The row is a vector of several thousand real numbers. The prompt becomes a sequence of such vectors.
+
+\paragraph{Step 3: the transformer layers.} The vectors pass through a stack of layers, typically several dozen. Each layer has two parts. An attention block lets each position combine information from the positions before it, using weights computed from dot products between vectors. A feed-forward block transforms each position's vector independently. Both parts consist almost entirely of matrix multiplications. Each element of a matrix product is a sum of thousands of products of pairs of numbers, so a single forward pass performs billions of additions. Each layer's output is the next layer's input.
+
+\paragraph{Step 4: the final vector to logits.} After the last layer, the vector at the final position, call it $h$, summarises everything the model has computed about what should come next. It is multiplied by a second learned matrix, the unembedding matrix $W$, which has one row per vocabulary token:
+\begin{equation}
+z_i = \sum_{k=1}^{d} W_{ik}\, h_k ,
+\end{equation}
+where $d$ is the length of $h$. Each logit $z_i$ is therefore a sum of $d$ products, and the full logit vector has one entry per vocabulary token, roughly 200{,}000 entries.
+
+\paragraph{Step 5: logits to log-probabilities.} The log-softmax of Eq.~\eqref{eq:logprob} is applied. In practice it is computed in a numerically safe way: the largest logit $z_{\max}$ is subtracted from every logit, the exponentials of the results are summed, and
+\begin{equation}
+\ell_i = (z_i - z_{\max}) - \ln \sum_j e^{\,z_j - z_{\max}} .
+\label{eq:lse}
+\end{equation}
+The second term is a single number shared by every token in the call. The API then sorts the tokens by $\ell_i$ and returns the requested number of the largest.
+
+\paragraph{Step 6: choosing the reply.} At temperature zero the token with the largest logit is emitted. Any logit bias is added to the logits before this choice. As Section~\ref{sec:results} shows, the log-probabilities that OpenAI returns are computed from the logits before the bias is added.
+
+\paragraph{Number formats along the way.} Each of these steps stores intermediate numbers in a finite-precision format. Large models are commonly run with weights and activations in bfloat16 (16 bits) and with some accumulations and the final softmax in float32 (32 bits). Which format is used at each step is an implementation choice that the provider does not disclose. The format used for the logits at Step 4 matters most here, because it sets the smallest change in $z_i$ that can occur, and therefore the smallest change in $\Delta$ that can be observed (Section~\ref{sec:resolution}).
+
 \subsection{Why identical requests give different logits}
+\label{sec:batch}
 
 Floating-point addition is not associative: $(x+y)+z$ and $x+(y+z)$ can round differently. A matrix multiplication or reduction that sums the same numbers in a different order can therefore produce a slightly different result. GPU kernels typically choose how to split and order a reduction according to the shape of the input, including the batch size. When a server packs a request into batches of different sizes from one moment to the next, the same request follows different reduction orders and its logits change slightly \cite{he2025}. Each distinct reduction order is one \emph{numerical execution path}. If a request can follow only a finite number of paths, its logits, and hence $\Delta$, can take only a finite number of values.
 
@@ -186,6 +216,9 @@ The fields of the reply have the following meanings.
 \item \texttt{top\_logprobs} lists the most likely tokens at that position with their log-probabilities, in descending order. The entries for ``1'' and ``0'' give $\Delta$. The remaining entries, such as ``01'' and ``Sure'', are alternatives the model rates as very unlikely.
 \end{itemize}
 
+Without bias the model answered ``1'' on every one of the calls reported here, because $\Delta$ was always positive. A reply of ``0'' can be obtained by adding a logit bias of $-2$ to the token ``1'' (identifier 16), which makes the effective gap $\Delta - 2$ negative for every observed value of $\Delta$. An example of such a reply is reproduced below. Because OpenAI reports log-probabilities from the logits before the bias is applied, the reported values still favour ``1'' even though the reply is ``0''.
+\pending{example reply with answer 0, from run \texttt{zero-example}}
+
 \subsection{Recorded quantities}
 
 For each call the harness recorded the wall-clock time, the request latency, the HTTP status, the provider and model reported by the response, the \texttt{system\_fingerprint}, the generation identifier, the output token, the full list of top log-probabilities as exact decimal text, and the signed gap $\Delta = \ell_{\texttt{1}} - \ell_{\texttt{0}}$. Log-probabilities were parsed as exact decimals so that equality tests compare the values exactly as transmitted.
@@ -254,6 +287,18 @@ Total & 1{,}000 & & 1{,}000 & \\
 \end{tabular}
 \end{table}
 
+\subsection{Numerical resolution of the reported values}
+\label{sec:resolution-results}
+
+Across all 3{,}985 calls collected so far, comprising 79{,}700 reported log-probabilities, three regularities hold without exception.
+\begin{enumerate}
+\item Every reported log-probability is exactly representable in float32.
+\item Every difference between the log-probability of ``1'' and that of any other returned token, 75{,}715 differences in all, is an exact multiple of 0.125.
+\item Every difference smaller than 16.625 is an exact multiple of 0.25. Differences that require the finer step of 0.125 occur only for tokens at least 16.625 below ``1''. The deepest returned token was 22.125 below ``1''.
+\end{enumerate}
+The log-probabilities themselves are not round numbers; for example $-0.313262939453125$. Their differences are. This is expected if the logits are quantised and the log-softmax then subtracts the same float32 normalising term from each of them (Eq.~\eqref{eq:lse}): the common term cancels in every difference, leaving the quantised logit differences exposed.
+\pending{confirm on full \texttt{seq2} run}
+
 \subsection{Server configurations form two families}
 
 The sequential run was served by five distinct fingerprints and the concurrent run by twenty. Every configuration that served more than 30 calls produced at least three distinct values of $\Delta$, so the variation is not simply a matter of which configuration answered.
@@ -315,11 +360,36 @@ Across all configurations latency was weakly correlated with $\Delta$: $r = +0.1
 \section{Discussion}
 \label{sec:discussion}
 
-\subsection{Origin of the lattice}
+\subsection{What sets the resolution}
+\label{sec:resolution}
 
-The spacing of 0.25 is exactly the bf16 spacing for values between 32 and 64. If the logits of the two competing tokens lie in that range and are rounded to bf16 before the final log-softmax, then any small numerical perturbation upstream can move each logit by zero or one bf16 step, and $\Delta$ can change only in multiples of 0.25. This would explain why the fluctuation is discrete even though the underlying arithmetic errors are tiny and continuous. The API returns only log-probabilities, which fix logit differences but not absolute logit values (Eq.~\eqref{eq:gap}), so we cannot confirm the magnitude of the logits from these data. The bf16 explanation is a hypothesis.
+Two different resolutions are involved, and they should not be confused.
 
-On this interpretation, path selection perturbs each logit by a small amount, and rounding to the bf16 lattice converts that perturbation into a discrete jump. The two server families would then correspond to configurations whose unrounded logits lie at different positions relative to the lattice, for example because of different hardware, kernel versions or parallelism settings. The family that cannot reach 1.00 would be one in which the unrounded gap never lands in the rounding interval for that value. This is also a hypothesis that the present data cannot test.
+\paragraph{Reporting resolution.} The log-probabilities are reported as float32 numbers. Near $\ell = -1$, adjacent float32 values are about $10^{-7}$ apart. If the logits were continuous, the API would therefore reveal changes in $\Delta$ as small as about $10^{-7}$. Reporting precision is not what limits the measurement.
+
+\paragraph{Computational resolution.} The observed changes in $\Delta$ are not of order $10^{-7}$ but of exactly 0.25, and all differences between returned tokens fall on a grid of 0.125. The resolution is therefore set by the number format in which the logits are held before the log-softmax, not by the format in which they are reported.
+
+\paragraph{The bfloat16 explanation.} A bfloat16 number has 8 significant bits. Between consecutive powers of two, $2^k$ and $2^{k+1}$, it can represent 128 evenly spaced values, so the spacing is $2^{k-7}$:
+\begin{center}
+\begin{tabular}{lc}
+\toprule
+Range of logit & Spacing of representable values\\
+\midrule
+16 to 32 & 0.125\\
+32 to 64 & 0.25\\
+64 to 128 & 0.5\\
+\bottomrule
+\end{tabular}
+\end{center}
+If the logits are rounded to bfloat16, the observations follow if the logits of ``1'' and ``0'' lie between 32 and 64, where the spacing is 0.25, and the logits of the far less likely tokens lie between 16 and 32, where the spacing is 0.125. The difference between a value on the 0.25 grid and a value on the 0.125 grid is a multiple of 0.125, which matches regularity 2. The gap between ``1'' and ``0'' is a difference of two values on the 0.25 grid, which matches the four observed values of $\Delta$.
+
+This explanation makes a quantitative prediction. For ``01'', 16.625 below ``1'', to lie below 32, the logit of ``1'' must be below 48.625. For tokens up to 22.125 below ``1'' never to show the 0.0625 spacing of the range 8 to 16, they must lie above 16, which requires the logit of ``1'' to be at least 38.125. Under this explanation the logit of ``1'' therefore lies between about 38.1 and 48.6 on every call. Absolute logits cannot be recovered from log-probabilities, because the normalising term is unknown, so this prediction cannot be checked through the API. It can be checked directly on an open-weights model run locally. The bfloat16 explanation remains a hypothesis.
+
+\paragraph{How tiny errors become discrete jumps.} The differences in reduction order described in Section~\ref{sec:batch} change an unrounded logit by a very small amount, typically in its last few bits. Rounding to the bfloat16 grid then maps the unrounded value to the nearest grid point. If the unrounded value lies well inside a grid interval, a small perturbation does not change the rounded value. If it lies close to the midpoint between two grid points, a small perturbation can move it across the midpoint, and the rounded logit jumps by a full grid step. The observed $\Delta$ changes only when the logit of ``1'' or of ``0'', or both, crosses such a midpoint. A jump of 0.25 corresponds to one of them moving one step, and the rarely observed jump of 0.50, from 1.00 to 0.50, corresponds to both moving one step in opposite directions.
+
+This has three consequences. First, the size of the jumps is fixed by the number format, not by the size of the underlying numerical error. Second, how often jumps occur depends on how close the unrounded logits sit to a rounding midpoint, compared with the typical size of the perturbation. A configuration whose unrounded logits sit near a midpoint will produce frequent jumps; one whose logits sit mid-interval will rarely jump. Third, two server configurations that compute slightly different unrounded logits, for example because of different hardware or kernel versions, can sit at different distances from the midpoints and so reach different sets of rounded values. This offers an explanation for the two server families: in Family B the unrounded gap would never land in the rounding interval that produces $\Delta = 1.00$. These consequences follow from the hypothesis and have not been tested independently.
+
+\paragraph{Implication for entropy.} The entropy per call is set by the probability of landing on each rounded value, which depends on the position of the unrounded logits relative to the grid and on the distribution of perturbations. It is not set by the precision of the arithmetic. Changing the prompt slightly would move the unrounded logits relative to the grid and could increase or decrease the entropy. This suggests that the prompt optimisation proposed in the original design could be recast as a search for prompts whose unrounded logits lie near a rounding midpoint.
 
 \subsection{Where the entropy comes from}
 
