@@ -473,7 +473,7 @@ The measurement harness, analysis code, the full database of 5{,}003 calls (\tex
 \section{Procedure for producing random bits}
 \label{app:procedure}
 
-This appendix describes how the source characterised in this paper could be used to produce random bits, and what each step is for. It follows the structure of NIST SP 800-90B \cite{nist80090b}: a raw noise source, an entropy assessment, continuous health tests and a conditioning step. The numbers are worked for the busiest configuration observed, \texttt{fp\_e28d05b531}, using the assessed min-entropy of 0.47 bits per call. The procedure has not been implemented end to end; it is a design based on the measurements reported here. The output is unpredictable only to observers who cannot see the provider's internal state (Section~\ref{sec:discussion}), so it should not be used where unpredictability against the provider matters.
+This appendix describes how the source characterised in this paper could be used to produce random bits, and what each step is for. It follows the structure of NIST SP 800-90B \cite{nist80090b}: a raw noise source, an entropy assessment, continuous health tests and a conditioning step. The numbers are worked for the busiest configuration observed, \texttt{fp\_e28d05b531}, using the assessed min-entropy of 0.47 bits per call. The procedure has not been implemented end to end; it is a design based on the measurements reported here. Used on its own, the output is unpredictable only to observers other than the provider and the relay service, which see every raw value. Sections~A.6 and A.7 explain why, and how combining the output with an independent generator removes the dependence on their discretion.
 
 \subsection{Step 1: collect raw observations}
 
@@ -511,6 +511,22 @@ m \le k - 2\log_2(1/\varepsilon).
 The term $2\log_2(1/\varepsilon)$ is the price of the guarantee. With blocks of $n = 1{,}024$ symbols, $k = 1{,}024 \times 0.47 \approx 482$ bits. Choosing $\varepsilon = 2^{-64}$ costs 128 bits, so each block can safely yield $m = 354$ output bits, about 0.35 output bits per kept call. The seed is $2 \times 1{,}024 + 354 - 1 = 2{,}401$ bits.
 
 \paragraph{The seed.} The seed must be generated independently of the source, for example once from the operating system's random number generator. It need not be secret, and it can be reused for every block, provided that nothing about the requests, including their content, timing and concurrency, depends on the seed or on earlier output. That condition ensures the source cannot become correlated with the seed through the collection process.
+
+\subsection{Who can see the raw values}
+
+The provider does not need to be told anything to know the raw values. Every value of $\Delta$ is computed on the provider's servers: the provider receives the request, decides which other users' requests to batch it with, runs the model and transmits the log-probabilities. It therefore holds each raw value before the user receives it. OpenRouter, which relays every reply, is in the same position. Whether either organisation records or inspects these values is a separate question, and probably neither does. For security purposes, however, a source is treated as secret only if no other party could know its output even in principle. By that standard the raw values, and any bits extracted from them alone, are not secret from the provider or the relay. The entropy estimates in this paper therefore apply only against other observers.
+
+\subsection{Combining with an independent source}
+
+This limitation can be managed by never relying on the source alone. Its extracted output is combined with the output of a second, independent generator, such as the operating system's random number generator. The simplest combination is the bitwise exclusive-or of equal-length outputs:
+\begin{equation}
+z = y \oplus r ,
+\end{equation}
+where $y$ is the extracted output of Step 5 and $r$ is the output of the second generator. If $r$ is uniformly random and unknown to an observer, then $z$ is also uniformly random and unknown to that observer, whatever the observer knows about $y$. The reason is that exclusive-or with a fixed $y$ simply relabels the possible values of $r$ one-to-one, so every value of $z$ remains equally likely. The same holds with the roles reversed: an observer who knows $r$ but not $y$ still cannot predict $z$, to the extent that $y$ is unpredictable to that observer.
+
+The combined output is therefore unpredictable to any observer who lacks at least one of the two inputs. The provider knows $y$ but not $r$. A party able to compromise or predict the local generator, for example through a software flaw, would know $r$ but not $y$. Only a party with both would know $z$. In this role the source adds independent randomness and protects against failure of the local generator, while never being relied on as the only source.
+
+Two conditions apply. First, the two inputs must be independent: neither generator may be seeded from, or otherwise influenced by, the other. Second, $y$ must still be produced as in Steps 1 to 5, with health tests and extraction, because the combination protects secrecy but does not repair a failed or biased source. Combining the inputs through a cryptographic hash function or a deterministic random bit generator, rather than by exclusive-or, gives the same protection and also allows the inputs to differ in length.
 
 \subsection{Throughput and cost}
 
