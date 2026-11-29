@@ -466,7 +466,7 @@ The raw cluster sequence is biased and would need a seeded randomness extractor,
 Temperature-zero inference on a commercial LLM API produces a discrete, measurable fluctuation in the logit gap between two fixed tokens. In 5{,}000 calls it took four values on a 0.25 lattice. About half of the naive entropy is explained by disclosed server identity. The remainder, about 0.4 to 0.5 bits per call at a 99\% confidence bound, persists within a single server configuration and shows no dependence on the previous outcome or on latency. On the busiest configuration the NIST SP 800-90B non-IID assessment gave 0.47 bits per call, matching independent reference data with the same distribution. This meets the proof-of-concept criterion of a fixed prompt with a statistically defensible positive estimate of conditional min-entropy, subject to the limitations above: the estimate holds against an observer who sees the response and its metadata, not against the provider, and it rests on one model, one provider and one day of data.
 
 \section*{Code and data availability}
-The measurement harness, analysis code and this manuscript are available at \url{https://github.com/maxi8765/virtual-qubit}.
+The measurement harness, analysis code, the full database of 5{,}003 calls (\texttt{data/vq.sqlite}), the exported cluster sequence assessed with SP 800-90B and this manuscript are available at \url{https://github.com/maxi8765/virtual-qubit}.
 
 \begin{thebibliography}{99}
 
