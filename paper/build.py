@@ -10,6 +10,43 @@ subprocess.run(["latexmk", "-pdf", "-interaction=nonstopmode", "-quiet", "virtua
 subprocess.run(["latexmk", "-c"], check=False)
 
 s = open("virtual_qubit.tex").read()
+
+# Word has no LaTeX cross-references: resolve equation and section numbers as plain text.
+body = s[s.index(r"\begin{document}"):]
+labels = {}
+sec = sub = 0
+tab = 0
+for m in re.finditer(r"\\(section|subsection)\{|\\label\{([^}]+)\}|\\begin\{equation\}|\\begin\{table\}", body):
+    if m.group(0).startswith(r"\begin{table}"):
+        tab += 1
+        cur = str(tab)
+        continue
+    if m.group(1) == "section" and not body[m.start():m.start() + 10].startswith(r"\section*"):
+        sec, sub = sec + 1, 0
+        cur = str(sec)
+    elif m.group(1) == "subsection":
+        sub += 1
+        cur = f"{sec}.{sub}"
+    elif m.group(2):
+        labels[m.group(2)] = cur
+    else:
+        cur = None  # next label belongs to this equation
+eqn = 0
+def number_eq(m):
+    global eqn
+    eqn += 1
+    inner = m.group(1)
+    lab = re.search(r"\\label\{([^}]+)\}", inner)
+    if lab:
+        labels[lab.group(1)] = str(eqn)
+    inner = re.sub(r"\\label\{[^}]+\}", "", inner).rstrip()
+    return "\\begin{equation}" + inner + r" \qquad (" + str(eqn) + ")\n\\end{equation}"
+s = re.sub(r"\\begin\{equation\}(.*?)\\end\{equation\}", number_eq, s, flags=re.S)
+s = re.sub(r"\\eqref\{([^}]+)\}", lambda m: "(" + labels[m.group(1)] + ")", s)
+s = re.sub(r"\\ref\{([^}]+)\}", lambda m: labels[m.group(1)], s)
+# simple worked arithmetic as plain text so it survives copy and paste
+s = s.replace(r"\[ \Delta = -0.313262939453125 - (-1.313262939453125) = 1.00. \]",
+              "\n\nΔ = −0.313262939453125 − (−1.313262939453125) = 1.00.\n\n")
 keys = re.findall(r"\\bibitem\{([^}]+)\}", s)
 num = {k: i + 1 for i, k in enumerate(keys)}
 s = re.sub(r"\\cite\{([^}]+)\}", lambda m: "[" + ", ".join(str(num[k.strip()]) for k in m.group(1).split(",")) + "]", s)
