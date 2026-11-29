@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 ID = {"1": 16, "0": 15}
-PATHS = [(0.00031, 0.5), (-0.00022, 0.3), (0.00107, 0.2)]  # (gap, occupancy)
+PATHS = [(0.75, 0.4), (1.0, 0.4), (1.25, 0.2)]  # as seen on gpt-4o-mini  # (gap, occupancy)
 rng = random.Random(1)
 
 
@@ -72,14 +72,15 @@ class Mock(BaseHTTPRequestHandler):
         assert body["temperature"] == 0 and body["max_tokens"] == 1
         gap = rng.choices([g for g, _ in PATHS], [w for _, w in PATHS])[0]
         logits = {"1": 5.0 + gap, "0": 5.0, " 1": 1.0, "Sure": 0.5}
+        biased = dict(logits)
         for k, v in (body.get("logit_bias") or {}).items():
             for tok, tid in ID.items():
                 if int(k) == tid:
-                    logits[tok] += float(v)
-        lp = logsoftmax(logits)
+                    biased[tok] += float(v)
+        out = max(biased, key=biased.get)  # greedy choice uses biased logits
+        lp = logsoftmax(logits)  # reported logprobs are pre-bias, as observed on OpenAI
         top = sorted(lp.items(), key=lambda kv: -kv[1])
         top = [(t, f32_text(v)) for t, v in top if v > -50]  # genuine float32 values
-        out = top[0][0]
         self.send({"id": "gen-1", "model": body["model"], "provider": "MockInfra",
                    "choices": [{"message": {"content": out}, "logprobs": {"content": [
                        {"token": out, "logprob": top[0][1],
@@ -119,6 +120,8 @@ class T(unittest.TestCase):
         self.assertIn("ID 16 -> '1': CONFIRMED", out)
         self.assertIn("ID 15 -> '0': CONFIRMED", out)
         self.assertIn("looks float32-rounded: True", out)
+        self.assertIn("PRE-bias", out)
+        self.assertIn("6/6 match", out)
 
     def test_collect_analyse(self):
         db = os.path.join(self.tmp, "t.sqlite")
@@ -128,11 +131,19 @@ class T(unittest.TestCase):
         out = self.run_cli("analyse", "--db", db, "--export", exp)
         self.assertIn("usable 300", out)
         self.assertIn("3 distinct", out)
-        self.assertIn("output disagrees with sign of diff: 0", out)
+        self.assertIn("output disagrees with sign of diff + bias: 0/300", out)
         with open(exp, "rb") as f:
             bits = f.read()
         self.assertEqual(len(bits), 300)
-        self.assertTrue(0 < sum(bits) < 300)
+        self.assertEqual(sum(bits), 300)  # unbiased: gap always > 0
+
+    def test_biased_boundary(self):
+        db = os.path.join(self.tmp, "b.sqlite")
+        self.run_cli("collect", "--model", "mock/cheap", "--n", "200", "--concurrency", "4",
+                     "--db", db, "--id-a", "16", "--bias-a", "-0.875")
+        out = self.run_cli("analyse", "--db", db)
+        self.assertIn("disagrees with sign of diff + bias: 0/200", out)
+        self.assertNotIn("binary samples 200  P(1)=1.0000", out)
 
 
 if __name__ == "__main__":

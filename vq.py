@@ -145,12 +145,17 @@ def ulp32(x):
     return 2.0 ** (math.floor(math.log2(x)) - 23)
 
 
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", float(x)))[0]
+
+
 def is_f32_text(d):
-    """True if the decimal text round-trips through float32 unchanged at its own precision."""
+    """True if the value is exactly a float32 number, or is the shortest text of one."""
     f = float(d)
-    f32 = struct.unpack("<f", struct.pack("<f", f))[0]
+    if f32(f) == f:
+        return True
     n = sig_digits(d)
-    return n <= 9 and float(f"{f32:.{max(n, 1)}g}") == f
+    return n <= 9 and float(f"{f32(f):.{max(n, 1)}g}") == f
 
 
 # ---------------------------------------------------------------- commands
@@ -229,33 +234,48 @@ def cmd_probe(a):
         print("\nSkipping bias tests: pass --id-a and --id-b (token IDs in this model's tokenizer).")
         return
 
-    print("\n2. Token ID check (bias -100 should remove the token)")
-    for tid, tok in ((a.id_a, a.tok_a), (a.id_b, a.tok_b)):
-        r = call(a, {tid: -100})
-        present = any(t == tok for t, _ in (r["tops"] or []))
-        show(f"ban {tid}", r, a)
-        if not r["error"]:
-            verdict = "CONFIRMED" if not present and r["out"] != tok else "NOT confirmed (bias ignored or wrong ID)"
-            print(f"    ID {tid} -> {tok!r}: {verdict}")
+    base_out = Counter(r["out"] for r in ok).most_common(1)[0][0]
+    base_set = set(diffs)
+    print(f"  baseline clusters seen: {sorted(base_set)}")
 
-    if base_diff is None:
-        print("\nSkipping bias resolution: baseline diff unavailable.")
+    print("\n2. Token ID check (ban the winner with -100, or force the loser with +100)")
+    for tid, tok in ((a.id_a, a.tok_a), (a.id_b, a.tok_b)):
+        b = -100 if base_out == tok else 100
+        r = call(a, {tid: b})
+        show(f"bias {tid}={b}", r, a)
+        if not r["error"]:
+            ok_id = (r["out"] != tok) if b < 0 else (r["out"] == tok)
+            print(f"    ID {tid} -> {tok!r}: {'CONFIRMED' if ok_id else 'NOT confirmed (bias ignored or wrong ID)'}")
+
+    if not base_set:
+        print("\nSkipping bias tests: baseline diff unavailable.")
         return
 
-    print("\n3. Bias resolution and whether returned logprobs are pre- or post-bias")
-    print(f"  baseline diff {base_diff}")
-    print(f"  {'bias on A':>10} {'status':>6} {'diff':>14} {'shift':>12} {'shift/bias':>10}  out")
+    print("\n3. Are returned logprobs pre- or post-bias?")
+    r = call(a, {a.id_a: 3})
+    if r["diff"] is not None:
+        pre = r["diff"] in base_set
+        print(f"  bias +3 on A: diff {r['diff']} -> {'PRE-bias (diff unchanged)' if pre else 'POST-bias (diff moved)'}")
+    else:
+        pre = True
+        print("  diff unavailable; assuming pre-bias")
+
+    print("\n4. Fractional bias: does the output follow effective gap = diff + bias?")
+    print("  (pre-bias only; each bias puts the decision boundary at gap = -bias)")
+    print(f"  {'bias on A':>10} {'diff':>20} {'eff gap':>10} {'predicted':>9} {'out':>5}  match")
+    hits = tot = 0
     for b in a.bias_steps:
         r = call(a, {a.id_a: b})
         if r["error"] or r["diff"] is None:
-            print(f"  {b:>10} {r['status']:>6}  {r['error'] or 'diff unavailable'}")
+            print(f"  {b:>10}  {r['error'] or 'diff unavailable'}")
             continue
-        shift = r["diff"] - base_diff
-        print(f"  {b:>10} {r['status']:>6} {str(r['diff']):>14} {float(shift):>12.6g} "
-              f"{float(shift) / b:>10.4f}  {r['out']!r}")
-    print("  shift/bias near 1: returned logprobs are post-bias and fractional bias works.")
-    print("  shift near 0 with output changing at large bias: logprobs are pre-bias.")
-    print("  shift near 0 and output never changes: bias is ignored by this provider.")
+        eff = float(r["diff"]) + (b if pre else 0)
+        pred = a.tok_a if eff > 0 else a.tok_b
+        m = r["out"] == pred
+        hits += m
+        tot += 1
+        print(f"  {b:>10} {str(r['diff']):>20} {eff:>10.4f} {pred!r:>9} {r['out']!r:>5}  {'yes' if m else 'NO'}")
+    print(f"  {hits}/{tot} match. All matching, including fractional values, means fractional bias works.")
 
 
 def db_open(path):
@@ -263,26 +283,23 @@ def db_open(path):
     con.execute("""CREATE TABLE IF NOT EXISTS calls(
         id INTEGER PRIMARY KEY, run TEXT, ts REAL, latency REAL, status INTEGER,
         model_req TEXT, model TEXT, provider_req TEXT, provider TEXT, fingerprint TEXT,
-        gen_id TEXT, prompt_sha TEXT, bias TEXT, concurrency INTEGER, wave INTEGER,
+        gen_id TEXT, prompt_sha TEXT, bias TEXT, bias_a REAL, bias_b REAL, concurrency INTEGER, wave INTEGER,
         tok_a TEXT, tok_b TEXT, out TEXT, out_lp TEXT, lp_a TEXT, lp_b TEXT,
         diff TEXT, tops TEXT, error TEXT)""")
     return con
 
 
-def parse_bias(s):
-    if not s:
-        return None
-    out = {}
-    for part in s.split(","):
-        k, v = part.split("=")
-        out[int(k)] = float(v)
-    return out
-
-
 def cmd_collect(a):
     con = db_open(a.db)
     lock = threading.Lock()
-    bias = parse_bias(a.bias)
+    bias = {}
+    if a.bias_a:
+        if a.id_a is None: sys.exit("--bias-a needs --id-a")
+        bias[a.id_a] = a.bias_a
+    if a.bias_b:
+        if a.id_b is None: sys.exit("--bias-b needs --id-b")
+        bias[a.id_b] = a.bias_b
+    bias = bias or None
     sha = hashlib.sha256((a.system or "").encode() + b"\0" + a.prompt.encode()).hexdigest()[:16]
     run = a.run or time.strftime("run-%Y%m%d-%H%M%S")
     s = lambda x: None if x is None else str(x)
@@ -292,10 +309,10 @@ def cmd_collect(a):
         r = call(a, bias)
         with lock:
             con.execute("INSERT INTO calls(run,ts,latency,status,model_req,model,provider_req,provider,"
-                        "fingerprint,gen_id,prompt_sha,bias,concurrency,wave,tok_a,tok_b,out,out_lp,"
-                        "lp_a,lp_b,diff,tops,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "fingerprint,gen_id,prompt_sha,bias,bias_a,bias_b,concurrency,wave,tok_a,tok_b,out,out_lp,"
+                        "lp_a,lp_b,diff,tops,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (run, r["ts"], r["latency"], r["status"], a.model, s(r["model"]), a.provider,
-                         s(r["provider"]), s(r["fingerprint"]), s(r["gen_id"]), sha, json.dumps(bias),
+                         s(r["provider"]), s(r["fingerprint"]), s(r["gen_id"]), sha, json.dumps(bias), a.bias_a, a.bias_b,
                          a.concurrency, wave, a.tok_a, a.tok_b, r["out"], s(r["out_lp"]), s(r["lp_a"]),
                          s(r["lp_b"]), s(r["diff"]), json.dumps(r["tops"]), r["error"]))
         return r
@@ -373,6 +390,10 @@ def cmd_analyse(a):
         print(f"  {'value':>16} {'count':>8} {'frac':>7}")
         for v, c in cl:
             print(f"  {str(v):>16} {c:>8} {c / len(diffs):>7.4f}")
+        cc = Counter(diffs)
+        _, hc = mcv_min_entropy(list(cc.values()), len(diffs))
+        if hc is not None:
+            print(f"  cluster-index MCV min-entropy (99% bound): {hc:.4f} bits/call  [IID assumption]")
         srt = sorted(set(diffs))
         if len(srt) > 1:
             gaps = [float(srt[i + 1] - srt[i]) for i in range(len(srt) - 1)]
@@ -381,10 +402,14 @@ def cmd_analyse(a):
         pos = sum(d > 0 for d in diffs)
         zero = sum(d == 0 for d in diffs)
         print(f"  sign: >0 {pos}  =0 {zero}  <0 {len(diffs) - pos - zero}")
-        # consistency: greedy output should match sign of diff (if logprobs are post-bias)
-        mism = sum(1 for r in good if r["diff"] is not None and r["out"] in (ta, tb)
-                   and Decimal(r["diff"]) != 0 and (Decimal(r["diff"]) > 0) != (r["out"] == ta))
-        print(f"  output disagrees with sign of diff: {mism}  (nonzero suggests sampling or pre-bias logprobs)")
+        # consistency: greedy output should match sign of the effective gap.
+        # Logprobs are treated as pre-bias (as observed on OpenAI), so eff = diff + bias_a - bias_b.
+        def eff(r):
+            return float(r["diff"]) + (r["bias_a"] or 0) - (r["bias_b"] or 0)
+        chk = [r for r in good if r["diff"] is not None and r["out"] in (ta, tb) and eff(r) != 0]
+        mism = sum(1 for r in chk if (eff(r) > 0) != (r["out"] == ta))
+        print(f"  output disagrees with sign of diff + bias: {mism}/{len(chk)}  "
+              f"(nonzero suggests sampling, post-bias logprobs or hidden variation)")
 
         for key in ("provider", "concurrency"):
             groups = defaultdict(list)
@@ -438,14 +463,17 @@ def main(argv=None):
     pr.add_argument("--repeats", type=int, default=5)
     pr.add_argument("--id-a", type=int, help="token ID of --tok-a")
     pr.add_argument("--id-b", type=int, help="token ID of --tok-b")
-    pr.add_argument("--bias-steps", type=float, nargs="+", default=[1, 0.5, 0.1, 0.01, 5, -5])
+    pr.add_argument("--bias-steps", type=float, nargs="+", default=[0.5, -0.5, -0.875, -1.125, -1.375, -2])
 
     c = sub.add_parser("collect", help="repeat one fixed request, store results in SQLite")
     common(c)
     c.add_argument("--n", type=int, default=1000)
     c.add_argument("--concurrency", type=int, default=1)
     c.add_argument("--interval", type=float, default=0, help="seconds between waves")
-    c.add_argument("--bias", help="logit bias as id=value[,id=value]")
+    c.add_argument("--id-a", type=int, help="token ID of --tok-a (needed for --bias-a)")
+    c.add_argument("--id-b", type=int, help="token ID of --tok-b (needed for --bias-b)")
+    c.add_argument("--bias-a", type=float, default=0, help="logit bias on token A")
+    c.add_argument("--bias-b", type=float, default=0, help="logit bias on token B")
     c.add_argument("--run", help="run label")
     c.add_argument("--db", default="vq.sqlite")
 

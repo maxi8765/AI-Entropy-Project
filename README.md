@@ -17,12 +17,12 @@ The "missing" column shows parameters a provider doesn't support. Pin one provid
 
     python vq.py probe --model MODEL --provider SLUG --id-a ID_OF_1 --id-b ID_OF_0
 
---id-a and --id-b are token IDs in that model's tokenizer. The probe confirms them by banning each with bias -100. Without IDs it runs only the baseline precision checks. Step 3 reports whether the logprobs returned are calculated before or after bias, and whether fractional bias values take effect.
+--id-a and --id-b are token IDs in that model's tokenizer. The probe confirms them by banning each with bias -100. Without IDs it runs only the baseline precision checks. Step 3 reports whether the logprobs returned are calculated before or after bias. Step 4 checks whether the output follows diff + bias for fractional bias values.
 
 3. Collect
 
     python vq.py collect --model MODEL --provider SLUG --n 1000 --concurrency 1 --run seq1
-    python vq.py collect --model MODEL --provider SLUG --n 1000 --concurrency 10 --run conc10 --bias 16=0.3
+    python vq.py collect --model MODEL --provider SLUG --n 1000 --concurrency 10 --run conc10 --id-a 16 --bias-a -0.875
 
 Each call is stored in vq.sqlite with timestamp, latency, the provider and model actually served, system_fingerprint, the exact logprob text and the signed difference lp(A) - lp(B).
 
