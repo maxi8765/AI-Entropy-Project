@@ -44,6 +44,16 @@ def number_eq(m):
 s = re.sub(r"\\begin\{equation\}(.*?)\\end\{equation\}", number_eq, s, flags=re.S)
 s = re.sub(r"\\eqref\{([^}]+)\}", lambda m: "(" + labels[m.group(1)] + ")", s)
 s = re.sub(r"\\ref\{([^}]+)\}", lambda m: labels[m.group(1)], s)
+# appendix: pandoc ignores \\appendix, so make its headings unnumbered with explicit letters
+if r"\appendix" in s:
+    head, tail = s.split(r"\appendix", 1)
+    sub = [0]
+    def appsub(m):
+        sub[0] += 1
+        return r"\subsection*{A." + str(sub[0]) + " " + m.group(1) + "}"
+    tail = re.sub(r"\\section\{([^}]*)\}", lambda m: r"\section*{Appendix A. " + m.group(1) + "}", tail, count=1)
+    tail = re.sub(r"\\subsection\{([^}]*)\}", appsub, tail)
+    s = head + tail
 # simple worked arithmetic as plain text so it survives copy and paste
 s = s.replace(r"\[ \Delta = -0.313262939453125 - (-1.313262939453125) = 1.00. \]",
               "\n\nΔ = −0.313262939453125 − (−1.313262939453125) = 1.00.\n\n")

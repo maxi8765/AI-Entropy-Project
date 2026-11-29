@@ -468,6 +468,63 @@ Temperature-zero inference on a commercial LLM API produces a discrete, measurab
 \section*{Code and data availability}
 The measurement harness, analysis code, the full database of 5{,}003 calls (\texttt{data/vq.sqlite}), the exported cluster sequence assessed with SP 800-90B and this manuscript are available at \url{https://github.com/maxi8765/virtual-qubit}.
 
+
+\appendix
+\section{Procedure for producing random bits}
+\label{app:procedure}
+
+This appendix describes how the source characterised in this paper could be used to produce random bits, and what each step is for. It follows the structure of NIST SP 800-90B \cite{nist80090b}: a raw noise source, an entropy assessment, continuous health tests and a conditioning step. The numbers are worked for the busiest configuration observed, \texttt{fp\_e28d05b531}, using the assessed min-entropy of 0.47 bits per call. The procedure has not been implemented end to end; it is a design based on the measurements reported here. The output is unpredictable only to observers who cannot see the provider's internal state (Section~\ref{sec:discussion}), so it should not be used where unpredictability against the provider matters.
+
+\subsection{Step 1: collect raw observations}
+
+Send the fixed request of Section~\ref{sec:methods} repeatedly, one call at a time, with the provider pinned and fallbacks disabled. From each reply record $\Delta = \ell_{\texttt{1}} - \ell_{\texttt{0}}$ and the \texttt{system\_fingerprint}. No logit bias is used, and the reply text is ignored. The random quantity is which of the possible values $\Delta$ takes, not whether the model answers ``0'' or ``1''.
+
+\subsection{Step 2: keep only the assessed configuration}
+
+Discard every observation whose fingerprint differs from the configuration that was assessed. This matters for two reasons. The fingerprint is visible to anyone who sees the response, and Section~5 shows that it predicts much of the variation; the entropy that remains is the variation within one configuration. Different configurations also have different value sets and frequencies, so an entropy figure assessed on one does not apply to another. In the second sequential run about 66\% of calls reached \texttt{fp\_e28d05b531}, so about one call in three is discarded. Alternatively, each configuration could be assessed separately and its observations kept in a separate stream.
+
+\subsection{Step 3: convert each observation to a symbol}
+
+Map the observed values of $\Delta$ to symbols in increasing order: 0.50 to 0, 0.75 to 1, 1.00 to 2 and 1.25 to 3. Each symbol is stored as two bits. These raw bits are not uniformly random: the symbol 2 occurs about 69\% of the time, so a raw two-bit symbol carries only about 0.47 bits of unpredictability, not 2. The raw bits must not be used directly.
+
+If a value of $\Delta$ outside the assessed set appears, the source has changed. Stop and reassess rather than assigning it a new symbol.
+
+\subsection{Step 4: run continuous health tests}
+
+SP 800-90B requires two simple tests on every raw symbol, to detect a source that has failed or changed while running. Both use the assessed min-entropy $H = 0.47$ and a false-alarm probability $\alpha = 2^{-20}$.
+\begin{itemize}
+\item \emph{Repetition count test.} Count how many times in a row the same symbol occurs. A healthy source with $H = 0.47$ is very unlikely to repeat the same symbol $C = 1 + \lceil 20 / 0.47 \rceil = 44$ times in a row. If 44 identical symbols occur consecutively, the source is declared failed. This test catches a source that has become stuck, for example because the provider has deployed batch-invariant kernels.
+\item \emph{Adaptive proportion test.} Take windows of $W = 512$ symbols. In each window, count how often the window's first symbol appears. For a healthy source the most likely symbol has probability at most $2^{-0.47} \approx 0.72$, and the binomial distribution then gives a cutoff of 417: if the first symbol occurs 417 or more times in a window of 512, the source is declared failed. This test catches a source that has drifted towards one value without becoming completely stuck.
+\end{itemize}
+Symbols collected while a test is failing are discarded, and collection does not resume until the source has been reassessed.
+
+\subsection{Step 5: extract uniform bits}
+
+The healthy raw bits are compressed into fewer, nearly uniform bits with a randomness extractor. A suitable choice is Toeplitz hashing, justified by the leftover hash lemma \cite{ill1989}.
+
+\paragraph{How it works.} Collect a block of $n$ symbols, giving $2n$ raw bits, written as a column vector $x$. Multiply $x$ by a binary matrix $T$ with $m$ rows and $2n$ columns, using arithmetic modulo 2 (each output bit is the exclusive-or of a subset of the input bits). The output $y = Tx$ is $m$ bits long. $T$ is a Toeplitz matrix, meaning every diagonal is constant, so it is fully described by its first row and first column, a total of $2n + m - 1$ bits. These bits are the extractor's seed.
+
+\paragraph{How many bits can be extracted.} If the block contains at least $k$ bits of min-entropy, the leftover hash lemma guarantees that the output differs from perfectly uniform bits by at most $\varepsilon$, in statistical distance, provided
+\begin{equation}
+m \le k - 2\log_2(1/\varepsilon).
+\end{equation}
+The term $2\log_2(1/\varepsilon)$ is the price of the guarantee. With blocks of $n = 1{,}024$ symbols, $k = 1{,}024 \times 0.47 \approx 482$ bits. Choosing $\varepsilon = 2^{-64}$ costs 128 bits, so each block can safely yield $m = 354$ output bits, about 0.35 output bits per kept call. The seed is $2 \times 1{,}024 + 354 - 1 = 2{,}401$ bits.
+
+\paragraph{The seed.} The seed must be generated independently of the source, for example once from the operating system's random number generator. It need not be secret, and it can be reused for every block, provided that nothing about the requests, including their content, timing and concurrency, depends on the seed or on earlier output. That condition ensures the source cannot become correlated with the seed through the collection process.
+
+\subsection{Throughput and cost}
+
+The figures below are estimates from the runs reported here.
+\begin{itemize}
+\item \emph{Rate.} Sequential calls took about 0.8 seconds each, and about two thirds reached the assessed configuration. That gives about 0.8 kept calls per second and, after extraction, about 0.3 output bits per second, or roughly 15 minutes for 256 bits. Concurrent requests would raise the call rate, but they spread calls over more configurations (Section~5), and the within-configuration entropy under concurrency has not been assessed.
+\item \emph{Cost.} Producing 256 output bits needs about $256 / 0.35 \approx 740$ kept calls, or about 1{,}100 calls in total. Each call bills a short prompt and one output token. At the list prices shown by OpenRouter for \texttt{gpt-4o-mini}, US\$0.15 per million input tokens and US\$0.60 per million output tokens, and assuming roughly 20 billed input tokens per call, which is an estimate rather than a measured figure, 256 bits would cost about half a US cent.
+\end{itemize}
+For comparison, the random number generator built into a typical computer produces many millions of bits per second at no cost. The procedure in this appendix is a demonstration that the source can be measured and conditioned to the standard SP 800-90B describes, not a practical replacement for existing generators.
+
+\subsection{Reassessment}
+
+The entropy figure is valid only for the configuration, model and conditions under which it was assessed. It should be repeated whenever a new fingerprint becomes dominant, whenever a health test fails, and periodically, for example daily, to detect gradual changes in the provider's serving stack or traffic.
+
 \begin{thebibliography}{99}
 
 \bibitem{he2025}
