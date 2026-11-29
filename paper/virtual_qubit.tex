@@ -41,18 +41,39 @@ We make three contributions.
 
 \section{Background}
 
-\subsection{Greedy decoding and the logit gap}
+\subsection{What a language model computes, and what a chat interface hides}
+\label{sec:logprobs}
 
-For each output position the model computes a vector of real-valued scores, or logits, $z_i$, one per vocabulary token. The log-probability returned by the API is
+This study does not use the text a model writes. It uses numbers that the model computes on the way to writing that text, and that a chat interface never displays. This section explains what those numbers are.
+
+\paragraph{Tokens.} A language model does not produce text letter by letter. It works with a fixed list of text fragments called tokens, typically between about 50{,}000 and 200{,}000 of them. A token may be a whole word, part of a word, a digit, a punctuation mark or a short string such as ``I'm''. In the model used here the digits ``0'' and ``1'' are each a single token, with identifiers 15 and 16. A reply is generated one token at a time.
+
+\paragraph{Logits.} To choose each token, the model calculates one number for every token in its list. These numbers are called logits. A logit is an unbounded score with no fixed scale: a higher logit means the model rates that token as a better continuation of the text so far. The logits are written $z_i$, where $i$ indexes the token. In this study the prompt asks for a single character, so the only position that matters is the first token of the reply.
+
+\paragraph{Probabilities.} The logits are converted into probabilities by the softmax function,
 \begin{equation}
-\ell_i = z_i - \log \sum_j e^{z_j}.
+p_i = \frac{e^{z_i}}{\sum_j e^{z_j}},
 \end{equation}
-The normalising term is common to every token, so the difference between the log-probabilities of two tokens $a$ and $b$ equals the difference between their logits:
+which makes every probability positive and makes them sum to one across the whole token list. Because only differences between logits survive this conversion, adding the same constant to every logit leaves every probability unchanged.
+
+\paragraph{Log-probabilities.} The API reports the natural logarithm of each probability rather than the probability itself,
+\begin{equation}
+\ell_i = \ln p_i = z_i - \ln \sum_j e^{z_j}.
+\end{equation}
+A log-probability is always zero or negative. A value near zero means the token is almost certain, and a large negative value means it is very unlikely. In the example reply in Section~\ref{sec:methods}, the token ``1'' has $\ell = -0.3133$, which corresponds to a probability of 0.731, and ``0'' has $\ell = -1.3133$, a probability of 0.269. The next alternative, ``01'', has $\ell = -16.94$, a probability of about $4 \times 10^{-8}$. Between them ``1'' and ``0'' account for more than 99.9999\% of the probability, so the model is effectively choosing between those two tokens.
+
+\paragraph{Turning probabilities into a reply.} The model's probabilities do not by themselves determine the reply. A separate sampling step picks one token. The temperature parameter $T$ controls this step by dividing every logit by $T$ before the softmax. With $T = 1$ the model picks tokens at random in proportion to their probabilities, so in the example it would answer ``1'' about 73\% of the time and ``0'' about 27\% of the time. Smaller values of $T$ sharpen the distribution towards the highest-scoring token, and in the limit $T = 0$ the model always picks the token with the highest logit. This is called greedy decoding. It contains no deliberate randomness: if the logits were identical on every call, the reply would be identical on every call.
+
+\paragraph{What a chat interface shows.} A chat interface, such as the ChatGPT web application, shows only the token that was finally picked, converted back into text. It does not show the logits, the probabilities or the alternatives. It does not let the user set the temperature, and it adds its own hidden instructions and the conversation history to the prompt. Typing the prompt used in this study into a chat window therefore returns only ``0'' or ``1''. Any variation seen there could reflect the interface's own sampling settings rather than the effect studied here.
+
+\paragraph{What the API can return.} When a program calls the model directly through its application programming interface (API), it can request the log-probability of the chosen token, and of up to 20 of the most likely alternatives at that position, by setting \texttt{logprobs} to true and \texttt{top\_logprobs} to the number of alternatives wanted. The model computes these values on every call whether or not they are requested; the request only asks for them to be sent back. This is how the present study observes the model's internal scores.
+
+\paragraph{The logit gap.} The normalising term $\ln \sum_j e^{z_j}$ is the same for every token in a given call, so the difference between the log-probabilities of two tokens $a$ and $b$ equals the difference between their logits:
 \begin{equation}
 \Delta \equiv \ell_a - \ell_b = z_a - z_b.
 \label{eq:gap}
 \end{equation}
-At temperature zero the model emits $a$ rather than $b$ whenever $\Delta > 0$. The signed gap $\Delta$ is therefore the quantity that decides the binary outcome, and it is directly observable whenever both tokens appear in the returned top log-probabilities.
+At temperature zero the model replies $a$ rather than $b$ whenever $\Delta > 0$. In this study $a$ is ``1'' and $b$ is ``0''. The signed gap $\Delta$ is therefore the quantity that decides the binary outcome, and it is visible on every call as long as both tokens appear among the returned alternatives. The reply alone carries at most one bit of information about $\Delta$, its sign. The log-probabilities reveal its exact value, so a change in $\Delta$ can be detected even when the reply does not change. This is the central point of the method: in the data reported here the reply was ``1'' on every call, while $\Delta$ moved between four distinct values underneath it.
 
 \subsection{Why identical requests give different logits}
 
@@ -90,6 +111,7 @@ The working model is that each call follows one of a finite set of numerical exe
 The model predicts that $\Delta$ forms discrete, reproducible clusters; that changes in workload alter how often each cluster occurs rather than where it sits; and that batch-invariant execution removes the clusters. This paper tests the first two predictions on a commercial API. The third requires a local inference stack and is left to future work.
 
 \section{Methods}
+\label{sec:methods}
 
 \subsection{Platform and parameters}
 
@@ -143,6 +165,27 @@ For this call the model answered ``1'', and the signed gap defined in Eq.~\eqref
 \[ \Delta = -0.313262939453125 - (-1.313262939453125) = 1.00. \]
 The request took 1.07 seconds.
 
+The fields of the request have the following roles.
+\begin{itemize}
+\item \texttt{model} names the model. OpenRouter forwards the request to a provider that serves it.
+\item \texttt{messages} is the conversation. Here it holds one user message and nothing else, so no hidden instructions or history influence the scores.
+\item \texttt{temperature}: 0 selects greedy decoding, so the reply is always the highest-scoring token and no deliberate randomness is added.
+\item \texttt{top\_p}: 1 disables a second sampling filter that would otherwise discard low-probability tokens.
+\item \texttt{max\_tokens}: 1 stops generation after the first token, so every call is a single decision.
+\item \texttt{logprobs} and \texttt{top\_logprobs} ask for the log-probability of the chosen token and of the 20 most likely tokens at that position.
+\item \texttt{provider} restricts routing to OpenAI's own servers and forbids OpenRouter from switching to another provider if OpenAI is busy, so that every call reaches the same operator.
+\end{itemize}
+
+The fields of the reply have the following meanings.
+\begin{itemize}
+\item \texttt{id} is a unique identifier for the call, assigned by OpenRouter.
+\item \texttt{model} and \texttt{provider} confirm which model and which operator served the call.
+\item \texttt{system\_fingerprint} is a label that OpenAI attaches to identify the backend configuration that produced the reply. OpenAI does not publish what the label encodes. In this study it is treated as an identifier of the server configuration, and Section~\ref{sec:results} shows that it is strongly associated with the value of $\Delta$.
+\item \texttt{message.content} is the text of the reply, ``1''. This is all a chat interface would show.
+\item \texttt{logprobs.content} has one entry per generated token, here exactly one. Its \texttt{token} and \texttt{logprob} give the chosen token and its log-probability.
+\item \texttt{top\_logprobs} lists the most likely tokens at that position with their log-probabilities, in descending order. The entries for ``1'' and ``0'' give $\Delta$. The remaining entries, such as ``01'' and ``Sure'', are alternatives the model rates as very unlikely.
+\end{itemize}
+
 \subsection{Recorded quantities}
 
 For each call the harness recorded the wall-clock time, the request latency, the HTTP status, the provider and model reported by the response, the \texttt{system\_fingerprint}, the generation identifier, the output token, the full list of top log-probabilities as exact decimal text, and the signed gap $\Delta = \ell_{\texttt{1}} - \ell_{\texttt{0}}$. Log-probabilities were parsed as exact decimals so that equality tests compare the values exactly as transmitted.
@@ -174,6 +217,7 @@ For each run, and for subsets defined by fingerprint, the analysis reports the d
 The harness is open source \cite{vqrepo}. It uses only the Python standard library, and its test suite runs against a local mock of the API that simulates discrete clusters and pre-bias reporting.
 
 \section{Results}
+\label{sec:results}
 
 \subsection{Endpoint properties}
 
