@@ -286,6 +286,10 @@ def db_open(path):
         gen_id TEXT, prompt_sha TEXT, bias TEXT, bias_a REAL, bias_b REAL, concurrency INTEGER, wave INTEGER,
         tok_a TEXT, tok_b TEXT, out TEXT, out_lp TEXT, lp_a TEXT, lp_b TEXT,
         diff TEXT, tops TEXT, error TEXT)""")
+    have = {r[1] for r in con.execute("PRAGMA table_info(calls)")}
+    for col in ("bias_a", "bias_b"):  # migrate databases made by the first version
+        if col not in have:
+            con.execute(f"ALTER TABLE calls ADD COLUMN {col} REAL")
     return con
 
 
@@ -411,7 +415,7 @@ def cmd_analyse(a):
         print(f"  output disagrees with sign of diff + bias: {mism}/{len(chk)}  "
               f"(nonzero suggests sampling, post-bias logprobs or hidden variation)")
 
-        for key in ("provider", "concurrency"):
+        for key in ("fingerprint", "provider", "concurrency"):
             groups = defaultdict(list)
             for r in good:
                 if r["diff"] is not None:
@@ -421,6 +425,15 @@ def cmd_analyse(a):
                 for g, vs in sorted(groups.items(), key=lambda x: str(x[0])):
                     top = ", ".join(f"{v}:{c}" for v, c in Counter(vs).most_common(4))
                     print(f"    {str(g):>14}  n={len(vs):<6} distinct={len(set(vs)):<5} {top}")
+
+        bylat = defaultdict(list)
+        for r in good:
+            if r["diff"] is not None:
+                bylat[Decimal(r["diff"])].append(r["latency"])
+        print("\n  median latency by cluster:")
+        for v in sorted(bylat):
+            ls = sorted(bylat[v])
+            print(f"    {str(v):>22}  n={len(ls):<6} median {ls[len(ls) // 2]:.3f}s")
 
         lat = [(r["latency"], float(r["diff"])) for r in good if r["diff"] is not None]
         if len(lat) > 2:
