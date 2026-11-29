@@ -263,7 +263,7 @@ Before collection, a probe established four properties of the endpoint.
 
 \subsection{Collection runs}
 
-Three runs used the identical request.
+Three runs used the identical request, and a fourth added a logit bias.
 \begin{itemize}
 \item \texttt{g4m-seq1}: 1{,}000 calls, one at a time.
 \item \texttt{g4m-conc10}: 1{,}000 calls in waves of ten simultaneous requests.
@@ -294,7 +294,7 @@ All four probe properties were resolved.
 
 \subsection{The gap is discrete}
 
-Table~\ref{tab:clusters} shows the distribution of $\Delta$ in the two completed runs. Across 5{,}000 calls $\Delta$ took exactly four values, separated by exactly 0.25, with no intermediate values. The output token was ``1'' on every call, because every value of $\Delta$ was positive. In every call the output agreed with the sign of $\Delta$, confirming that the API decoded greedily.
+Table~\ref{tab:clusters} shows the distribution of $\Delta$ in the three main runs. Across 5{,}000 calls $\Delta$ took exactly four values, separated by exactly 0.25, with no intermediate values. The output token was ``1'' on every call, because every value of $\Delta$ was positive. In every call the output agreed with the sign of $\Delta$, confirming that the API decoded greedily.
 
 \begin{table}[h]
 \centering
@@ -394,7 +394,7 @@ The 1{,}988-symbol sequence was assessed with the NIST SP 800-90B non-IID estima
 
 \subsection{Timing}
 
-Across all configurations latency was weakly correlated with $\Delta$: $r = +0.19$ in the sequential run and $+0.12$ in the concurrent run. Median latency was lower for calls landing on 0.75 than on 1.00. Because the correlation disappears within a single configuration, it most likely reflects differences in speed between configurations rather than a link between timing and path selection within a server.
+Across all configurations latency was weakly correlated with $\Delta$: $r = +0.19$ in the first sequential run and $+0.12$ in the concurrent run. Median latency was lower for calls landing on 0.75 than on 1.00. Because the correlation disappears within a single configuration, it most likely reflects differences in speed between configurations rather than a link between timing and path selection within a server.
 
 \section{Discussion}
 \label{sec:discussion}
@@ -448,7 +448,7 @@ The raw cluster sequence is biased and would need a seeded randomness extractor,
 \item \emph{Provider visibility.} The provider can in principle observe or reconstruct batch composition, so output testing cannot establish unpredictability against the provider. All estimates here are against an external observer who sees the response and its metadata.
 \item \emph{Undisclosed mechanisms.} The API does not expose its computational state. The data cannot rule out undisclosed sampling or other mechanisms, although the exact agreement between the output token and the sign of $\Delta$ in every call argues against hidden sampling at the decision step.
 \item \emph{Stability.} The source depends on the provider's serving stack. Deploying batch-invariant kernels \cite{he2025,gond2026,chu2026}, changing number formats or retiring the model would remove or change it without notice. A fall in measured variability would show that the observable source had changed, but would not identify the cause.
-\item \emph{Sample size and time span.} The completed runs total 5{,}000 calls collected over about two and a half hours on one day. Diurnal and longer-term variation in traffic have not been tested.
+\item \emph{Sample size and time span.} The completed runs total 5{,}000 calls collected over about 70 minutes on one evening. Diurnal and longer-term variation in traffic have not been tested.
 \item \emph{Single model and provider.} Whether the lattice and family structure generalise beyond \texttt{gpt-4o-mini} on OpenAI is untested.
 \end{itemize}
 
@@ -561,12 +561,12 @@ B.~Atil, S.~Aykent, A.~Chittams, L.~Fu, R.~J.~Passonneau, E.~Radcliffe, G.~R.~Ra
 \newblock arXiv:2408.04667, 2024.
 
 \bibitem{gond2026}
-R.~Gond, A.~K.~Kamath, A.~Basu, R.~Ramjee and A.~Panwar.
+R.~Gond, A.~K.~Kamath, R.~Ramjee and A.~Panwar.
 \newblock LLM-42: Enabling determinism in LLM inference with verified speculation.
 \newblock arXiv:2601.17768, 2026.
 
 \bibitem{chu2026}
-K.~Chu and Y.~Zhou.
+K.~Chu, Y.~Zhou and W.~Zhang.
 \newblock MarginGate: Sparse margin-triggered verification for batch-invariant LLM inference.
 \newblock arXiv:2605.30218, 2026.
 

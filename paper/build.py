@@ -54,6 +54,20 @@ if r"\appendix" in s:
     tail = re.sub(r"\\section\{([^}]*)\}", lambda m: r"\section*{Appendix A. " + m.group(1) + "}", tail, count=1)
     tail = re.sub(r"\\subsection\{([^}]*)\}", appsub, tail)
     s = head + tail
+# Word: pandoc numbers \\paragraph headings as level-4 sections (e.g. 2.1.0.1); render them as bold run-in text
+s = re.sub(r"\\paragraph\{([^}]*)\}", lambda m: r"\textbf{" + m.group(1).rstrip(".") + ".} ", s)
+# Word: pandoc moves \\title/\\author into document metadata; put them in the body as ordinary paragraphs
+tm = re.search(r"\\title\{(.*?)\}\s*\\author", s, re.S)
+title = re.sub(r"\\\\\s*", " ", tm.group(1)).strip()
+s = re.sub(r"\\title\{.*?\}\s*(?=\\author)", "", s, flags=re.S)
+s = re.sub(r"\\author\{.*?\}\s*(?=\\date)", "", s, flags=re.S)
+s = re.sub(r"\\date\{[^}]*\}", "", s)
+front = ("\\begin{center}\n{\\Large\\textbf{" + title + "}}\n\n"
+         "Ian Andrew Maxwell\n\nEigensystems Pty Ltd, Brisbane, Australia\n\n"
+         "ORCID 0000-0001-5058-6802\n\n29 November 2026\n\\end{center}\n")
+s = s.replace(r"\maketitle", front, 1)
+# pandoc also lifts the abstract into metadata, which Word places above the title; keep it in the body
+s = s.replace(r"\begin{abstract}", "\\begin{center}\\textbf{Abstract}\\end{center}\n", 1).replace(r"\end{abstract}", "", 1)
 # simple worked arithmetic as plain text so it survives copy and paste
 s = s.replace(r"\[ \Delta = -0.313262939453125 - (-1.313262939453125) = 1.00. \]",
               "\n\nΔ = −0.313262939453125 − (−1.313262939453125) = 1.00.\n\n")
@@ -72,3 +86,36 @@ subprocess.run(["pandoc", f.name, "-f", "latex", "-t", "docx", "--number-section
 subprocess.run(["zip", "-q", "-d", "virtual_qubit.docx", "*/"], check=False)
 os.unlink(f.name)
 print("built virtual_qubit.pdf and virtual_qubit.docx")
+
+# Word: centre the title block and abstract heading, and give the title the Title style
+import zipfile, shutil
+src = "virtual_qubit.docx"
+tmp = src + ".tmp"
+with zipfile.ZipFile(src) as zin:
+    doc = zin.read("word/document.xml").decode("utf8")
+    parts = re.split(r"(<w:p>|<w:p [^>]*>)", doc)
+    # parts: [pre, tag, body, tag, body, ...]; first 6 paragraphs are title, author, affiliation, ORCID, date, "Abstract"
+    count = 0
+    for k in range(1, len(parts), 2):
+        if count >= 6:
+            break
+        body = parts[k + 1]
+        m = re.match(r"<w:pPr>(.*?)</w:pPr>", body, re.S)
+        ppr = m.group(1) if m else ""
+        rest = body[m.end():] if m else body
+        ppr = re.sub(r'<w:jc w:val="[a-zA-Z]+"\s*/>', "", ppr)
+        if count == 0:
+            ppr = re.sub(r'<w:pStyle w:val="[^"]*"\s*/>', "", ppr)
+            ppr = '<w:pStyle w:val="Title"/>' + ppr
+        # w:jc must precede w:rPr inside w:pPr
+        ppr = ppr.replace("<w:rPr>", '<w:jc w:val="center"/><w:rPr>', 1) if "<w:rPr>" in ppr else ppr + '<w:jc w:val="center"/>'
+        body = "<w:pPr>" + ppr + "</w:pPr>" + rest
+        parts[k + 1] = body
+        count += 1
+    doc = "".join(parts)
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = doc.encode("utf8") if item.filename == "word/document.xml" else zin.read(item.filename)
+            zout.writestr(item, data)
+shutil.move(tmp, src)
+print("centred title block")
